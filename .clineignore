@@ -1,0 +1,48 @@
+# .clineignore — Keeps Cline (both Plan/Claude and Act/Qwen) out of massive,
+# generated, binary, or archived directories so context stays small and fast.
+# Note: .clineignore applies to BOTH Plan and Act modes in Cline.
+
+# Game disc and extracted assets (28k+ files, ~14 GB)
+*.iso
+*.ISO
+*.xex
+*.XEX
+extracted/
+
+# 479 generated C++ translation units (252 MB — NEVER edit or grep)
+port/generated/
+
+# Build trees, binaries, and Gradle/CMake caches
+port/out/
+port/userdata/
+port/android/build/
+port/android/app/build/
+port/android/.gradle/
+port/android/app/src/main/jniLibs/
+port/android/gradle/wrapper/gradle-wrapper.jar
+sdk/rexglue-sdk/out/
+sdk/rexglue-sdk/.git/
+
+# Vendored third-party libraries (388 MB: FFmpeg, glslang, spirv-tools, MoltenVK, etc.)
+# Comment this out only if a task specifically needs to edit thirdparty/sdl3.
+sdk/rexglue-sdk/thirdparty/
+
+# Cumulative patch files (382 KB / 8,300+ lines — huge context trap if grepped)
+patches/
+
+# Archived history, old logs, screenshots, and save backups
+# Active context lives in memory-bank/, RUN_LOG.md, and docs/PLAN_THOR_30FPS_V2.md.
+docs/history/
+DEVLOG.md
+
+# Scratch / OS junk
+scratch/
+.DS_Store
+*.png
+*.jpg
+*.jpeg
+*.so
+*.dylib
+*.a
+*.o
+*.apk
