@@ -1,0 +1,26 @@
+# Progress
+
+## Plan status (`docs/PLAN_THOR_30FPS_V2.md`)
+| Phase | Status |
+|---|---|
+| M0 measurement foundation (histogram, spike log, GPU validation, per-pass timing, system sampler) | ✅ Done (Run 102 build `M0-telemetry-v2`) |
+| M1 attribution | ✅ Done, re-audited 2026-11-09 |
+| Run 103 instrumentation: CP split, forced-end call sites, uploads, xfer, discovery count | ⏭️ **Next** |
+| 104 CP cost reduction (only if CP busy >30 ms) | Pending 103 |
+| 105 `xfer` reduction | Pending 103 |
+| 106 render-pass splits (coalescing A/B, then top forced-end call site) | Pending 103 |
+| 107 spike fix (spread uploads, cache converted indices, persist `VkPipelineCache`) | Pending 103(c) |
+| 108+ visual trade-offs (separate runs) | After 104–107 |
+| M3 20-minute validation | Last |
+
+## What works (confirmed)
+- Mac: boot, audio, cutscenes, 3D gameplay, menus without flicker.
+- Thor: same flow. Sustained gameplay at ~63–72°C. Audio-worker spin, compiler oversubscription, and ring-buffer spin fixed (F1–F3).
+
+## Run history
+Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVLOG.md`, `docs/`, `docs/history/`.
+
+## Task log (Cline era)
+| Card | Result | Commit/tag |
+|---|---|---|
+| — | Handoff snapshot | `snapshot-run102` (both repos) |

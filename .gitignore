@@ -1,15 +1,54 @@
-# Disc extraction (user-provided game data — never commit)
-/extracted/
+# Ground rules: Never commit game files, ISOs, or generated recompiled code
 *.iso
+*.ISO
+*.xex
+*.XEX
+*.bin
+*.BIN
+*.pk4
+*.gz
+*.zzz
 
-# Build outputs
-/port/out/
-/port/userdata/
-/logs/
+# Extracted disc contents
+extracted/
+game_data/
 
-# Generated recompilation output (reproducible via toohuman_codegen)
-/port/generated/default/
+# Generated code from ReXGlue codegen
+port/generated/
+**/generated/
 
-# Runtime artifacts
+# Build artifacts and caches
+build/
+out/
+bin/
+lib/
+*.o
+*.obj
+*.so
+*.dylib
+*.a
+*.apk
+.cache/
+.ninja_*
+CMakeUserPresets.json
+
+# Logs & temp
 *.log
-core
+logs/
+userdata/
+scratch/
+.DS_Store
+
+# Cline-era additions (2026-11-21)
+# SDK is its own git repo (branch too-human)
+sdk/
+port/android/local.properties
+port/android/.gradle/
+.idea/
+.vscode/
+tasks/active/*.tmp
+
+# Keep local screenshots, chat uploads, and save backups out of public git
+docs/history/antigravity-artifacts/user_uploaded/
+docs/history/antigravity-artifacts/screenshots/
+docs/history/save_backups/

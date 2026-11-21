@@ -1,0 +1,124 @@
+diff --git a/src/core/android/SDL_android.c b/src/core/android/SDL_android.c
+index fa55948..97c241c 100644
+--- a/src/core/android/SDL_android.c
++++ b/src/core/android/SDL_android.c
+@@ -2180,42 +2180,63 @@ int Android_JNI_GetPowerInfo(int *plugged, int *charged, int *battery, int *seco
+ void Android_JNI_InitTouch(void)
+ {
+     JNIEnv *env = Android_JNI_GetEnv();
++    if (!env || !mActivityClass) {
++        return;
++    }
+     (*env)->CallStaticVoidMethod(env, mActivityClass, midInitTouch);
+ }
+ 
+ void Android_JNI_PollInputDevices(void)
+ {
+     JNIEnv *env = Android_JNI_GetEnv();
++    if (!env || !mControllerManagerClass) {
++        return;
++    }
+     (*env)->CallStaticVoidMethod(env, mControllerManagerClass, midPollInputDevices);
+ }
+ 
+ void Android_JNI_JoystickSetLED(int device_id, int red, int green, int blue)
+ {
+     JNIEnv *env = Android_JNI_GetEnv();
++    if (!env || !mControllerManagerClass) {
++        return;
++    }
+     (*env)->CallStaticVoidMethod(env, mControllerManagerClass, midJoystickSetLED, device_id, red, green, blue);
+ }
+ 
+ void Android_JNI_PollHapticDevices(void)
+ {
+     JNIEnv *env = Android_JNI_GetEnv();
++    if (!env || !mControllerManagerClass) {
++        return;
++    }
+     (*env)->CallStaticVoidMethod(env, mControllerManagerClass, midPollHapticDevices);
+ }
+ 
+ void Android_JNI_HapticRun(int device_id, float intensity, int length)
+ {
+     JNIEnv *env = Android_JNI_GetEnv();
++    if (!env || !mControllerManagerClass) {
++        return;
++    }
+     (*env)->CallStaticVoidMethod(env, mControllerManagerClass, midHapticRun, device_id, intensity, length);
+ }
+ 
+ void Android_JNI_HapticRumble(int device_id, float low_frequency_intensity, float high_frequency_intensity, int length)
+ {
+     JNIEnv *env = Android_JNI_GetEnv();
++    if (!env || !mControllerManagerClass) {
++        return;
++    }
+     (*env)->CallStaticVoidMethod(env, mControllerManagerClass, midHapticRumble, device_id, low_frequency_intensity, high_frequency_intensity, length);
+ }
+ 
+ void Android_JNI_HapticStop(int device_id)
+ {
+     JNIEnv *env = Android_JNI_GetEnv();
++    if (!env || !mControllerManagerClass) {
++        return;
++    }
+     (*env)->CallStaticVoidMethod(env, mControllerManagerClass, midHapticStop, device_id);
+ }
+ 
+@@ -2234,6 +2255,9 @@ bool SDL_SendAndroidMessage(Uint32 command, int param)
+ bool Android_JNI_SendMessage(int command, int param)
+ {
+     JNIEnv *env = Android_JNI_GetEnv();
++    if (!env || !mActivityClass) {
++        return false;
++    }
+     return (*env)->CallStaticBooleanMethod(env, mActivityClass, midSendMessage, command, param);
+ }
+ 
+@@ -2645,30 +2669,45 @@ int Android_JNI_CreateCustomCursor(SDL_Surface *surface, int hot_x, int hot_y)
+ void Android_JNI_DestroyCustomCursor(int cursorID)
+ {
+     JNIEnv *env = Android_JNI_GetEnv();
++    if (!env || !mActivityClass) {
++        return;
++    }
+     (*env)->CallStaticVoidMethod(env, mActivityClass, midDestroyCustomCursor, cursorID);
+ }
+ 
+ bool Android_JNI_SetCustomCursor(int cursorID)
+ {
+     JNIEnv *env = Android_JNI_GetEnv();
++    if (!env || !mActivityClass) {
++        return false;
++    }
+     return (*env)->CallStaticBooleanMethod(env, mActivityClass, midSetCustomCursor, cursorID);
+ }
+ 
+ bool Android_JNI_SetSystemCursor(int cursorID)
+ {
+     JNIEnv *env = Android_JNI_GetEnv();
++    if (!env || !mActivityClass) {
++        return false;
++    }
+     return (*env)->CallStaticBooleanMethod(env, mActivityClass, midSetSystemCursor, cursorID);
+ }
+ 
+ bool Android_JNI_SupportsRelativeMouse(void)
+ {
+     JNIEnv *env = Android_JNI_GetEnv();
++    if (!env || !mActivityClass) {
++        return false;
++    }
+     return (*env)->CallStaticBooleanMethod(env, mActivityClass, midSupportsRelativeMouse);
+ }
+ 
+ bool Android_JNI_SetRelativeMouseEnabled(bool enabled)
+ {
+     JNIEnv *env = Android_JNI_GetEnv();
++    if (!env || !mActivityClass) {
++        return false;
++    }
+     return (*env)->CallStaticBooleanMethod(env, mActivityClass, midSetRelativeMouseEnabled, (enabled == 1));
+ }
+ 

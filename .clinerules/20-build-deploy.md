@@ -1,0 +1,46 @@
+# Build & Deploy (exact commands)
+
+Run all commands from the project root: `/Users/dangualtieri/Documents/Code Projects/too-human`.
+Steps marked ⚠️ UNVERIFIED were pieced together from the old history and haven't been re-run since the handoff. Confirm them the first time you use them, then remove the mark.
+
+## Android / Ayn Thor (primary target)
+SDK build tree: `sdk/rexglue-sdk/out/build/android-arm64` (single-config Ninja, Release). Output goes to `sdk/rexglue-sdk/out/linux-arm64/` (yes, that name).
+```bash
+# 1. Incremental SDK build (seconds; verified 2026-11-21)
+cmake --build sdk/rexglue-sdk/out/build/android-arm64 --target rexruntime rexgpu-xenos -j8
+
+# 2. Copy into the APK's jniLibs and verify
+cp sdk/rexglue-sdk/out/linux-arm64/librexruntime.so sdk/rexglue-sdk/out/linux-arm64/librexgpu-xenos.so port/android/app/src/main/jniLibs/arm64-v8a/
+cp sdk/rexglue-sdk/out/linux-arm64/librexruntime.so sdk/rexglue-sdk/out/linux-arm64/librexgpu-xenos.so sdk/rexglue-sdk/out/install/android-arm64/lib/   # link_libmain.sh links against this copy
+cmp sdk/rexglue-sdk/out/linux-arm64/librexruntime.so  port/android/app/src/main/jniLibs/arm64-v8a/librexruntime.so
+cmp sdk/rexglue-sdk/out/linux-arm64/librexgpu-xenos.so port/android/app/src/main/jniLibs/arm64-v8a/librexgpu-xenos.so
+
+# 3. ⚠️ UNVERIFIED: build and install the APK (package com.toohuman.recomp)
+(cd port/android && ./gradlew assembleDebug)
+adb install -r port/android/app/build/outputs/apk/debug/app-debug.apk
+
+# 4. Launch (from scripts/android/thor_boot_profile.sh)
+adb shell am force-stop com.toohuman.recomp
+adb shell "am start -n com.toohuman.recomp/org.libsdl.app.SDLActivity --es args '--game_data_root=/sdcard/toohuman/extracted --user_data_root=/sdcard/toohuman/user'"
+```
+- Only relink `libmain.so` if `port/src/*.cpp` changed: `bash scripts/android/link_libmain.sh` (it needs `hooks.cpp.o` recompiled first in `port/out/build/android-arm64-release`; get the exact compile line with `ninja -C port/out/build/android-arm64-release -t commands CMakeFiles/toohuman.dir/src/hooks.cpp.o | tail -n 1`). Then copy `libmain.so` to jniLibs.
+- Android run logs (verified 2026-11-21): `/sdcard/toohuman/user/logs/toohuman_NNN.log` (pull with `adb pull /sdcard/toohuman/user/logs/toohuman_NNN.log /tmp/`).
+- Android runtime config on device: `/sdcard/toohuman/user/toohuman.toml` (reference copy in `port/android/toohuman_thor.toml`).
+- Smoke check: the new log must show a `[port-build]` line from the new build and the expected new `[port-…]` markers. If it doesn't, the wrong .so is running.
+
+## Mac (secondary host)
+SDK build tree: `sdk/rexglue-sdk/out/build/mac-arm64` (**Ninja Multi-Config**, so always pass `--config Release`). Output: `sdk/rexglue-sdk/out/mac-arm64/Release/`.
+```bash
+cmake --build sdk/rexglue-sdk/out/build/mac-arm64 --config Release --target rexruntime rexgpu-xenos -j8
+cp sdk/rexglue-sdk/out/mac-arm64/Release/librexruntime.dylib sdk/rexglue-sdk/out/mac-arm64/Release/librexgpu-xenos.dylib port/out/build/mac-arm64-release/
+cp sdk/rexglue-sdk/out/mac-arm64/Release/librexruntime.dylib sdk/rexglue-sdk/out/mac-arm64/Release/librexgpu-xenos.dylib sdk/rexglue-sdk/out/install/mac-arm64/lib/
+cmp sdk/rexglue-sdk/out/mac-arm64/Release/librexgpu-xenos.dylib port/out/build/mac-arm64-release/librexgpu-xenos.dylib
+
+port/out/build/mac-arm64-release/toohuman \
+  --game_data_root="/Users/dangualtieri/Documents/Code Projects/too-human/extracted" \
+  --user_data_root="/Users/dangualtieri/Documents/Code Projects/too-human/port/out/build/mac-arm64-release/user"
+```
+- **KNOWN BROKEN (2026-11-21):** the Mac SDK build fails because a macOS update left stale precompiled headers ("PCH compiled for macosx26.0.0 but current target is macosx27.0.0"). The deployed Mac binaries still exist. Fixing this needs a clean reconfigure of the Mac tree. Not urgent while Android is the focus.
+- Mac logs: `port/out/build/mac-arm64-release/logs/toohuman_NNN.log`
+- Mac save game, check it's intact before launching: `port/out/build/mac-arm64-release/user/B13EBABEBABEBABE/4D5307DE/00000001/TH1_SaveGame0/savegame.txt`
+- Relinking the Mac exe after a `hooks.cpp` change (never plain ninja): see `docs/HANDOFF_RUN_048_TO_049.md` §8.
