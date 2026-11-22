@@ -749,6 +749,7 @@ Every run strictly adheres to:
   2. **H-C1 split by scene:** rejected for the cutscene (busy 16.5–20.5 ms) and bridge idle (27.5–29.0 ms, under the 30 ms trigger for Run 104). **Holds for combat** (busy 33–40 ms > 33 ms budget). GPU span is still ≈ frame time in all three, so the GPU stays the primary limit.
   3. **Measured (counter):** in 3D the UI thread calls `PaintAndPresent` about half as often as the guest refreshes its output (idle 10.4/s vs 20.3/s; combat 7.8/s vs 15.6/s). Each paint takes ≈ 2 guest frames (96 ms at 50 ms frames, 128 ms at 66 ms).
   4. **New hypothesis H-PR1:** the on-screen frame rate in 3D is half the guest frame rate (~10 FPS in bridge idle). The ~100 ms per paint is spent inside `VulkanPresenter::PaintAndPresentImpl` outside the four timed calls, plausibly blocked on GPU work queued behind guest frames, because it scales with GPU frame time. **Measurement:** user visual check, plus finer timers inside `PaintAndPresentImpl` (Run 103(a) part 3, card T-003).
+  5. **User observation (2026-11-22):** on-screen smoothness "wavered a lot between 10 and 20" FPS, "10 more often than I would like." Consistent with H-PR1 (counter median ~10 presents/s, with short stretches at the full guest rate). H-PR1 stays a hypothesis until T-003 locates the blocking call.
 
 ---
 

@@ -20,7 +20,7 @@ Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a m
 - 30 FPS needs GPU ≤30 ms: −18 ms idle, −30 to −34 ms combat. And H-PR1, if true, has to be fixed for any GPU win to reach the screen.
 
 ## Next step
-1. **User visual check of H-PR1:** does the bridge look like ~10 FPS or ~20 FPS?
+1. **User visual check of H-PR1: done.** It wavered between ~10 and ~20 FPS, ~10 more often (recorded in RUN_LOG Run 103a).
 2. **T-003 (Run 103(a) part 3, instrumentation only):** finer timers inside `VulkanPresenter::PaintAndPresentImpl` (`src/ui/vulkan/vulkan_presenter.cpp`) to locate the ~100 ms per paint: guest-output mailbox/consume, any fence or semaphore waits, UI drawers, command recording.
 3. Then the rest of Run 103: (b) forced render-pass ends by call site, (c) upload counters, (d) `xfer` breakdown. (e) is done: discovery lines are deduplicated per address (61 unique in `toohuman_016.log`).
 
