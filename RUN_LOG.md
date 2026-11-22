@@ -36,6 +36,7 @@ Every run strictly adheres to:
 | **103a** | Instrumentation only (`R103-instr`, SDK `71c4306`): `[port-perf-cp]` CP busy/wait split + `[port-perf-present]` presenter timers | `toohuman_016.log`: `0.1a` cutscene (~1,900 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,560–4,950 d/f) | `0.1a` 50.2 ms · `0.1b` 50.0 ms (gpu 48.6) · `0.1c` 66.5 ms (gpu 62.3); matches Run 102 | CP busy excl. waits: 16.5 / 27.5 / 37.4 ms. **Presents (UI thread): ~10/s in 3D vs ~20/s guest frames; each paint ~96–128 ms, none of it in await/acquire/submit/present** | **Measured:** H-C1 rejected for cutscene/idle (busy < 30 ms), holds for combat (busy ~37 ms). **New hypothesis H-PR1:** on-screen rate in 3D is half the guest rate; cause untimed inside `PaintAndPresentImpl`. |
 | **103a-3** | Instrumentation only (`R103-paint`, SDK `1a25f8d`): `[port-perf-paint]` segment timers inside `PaintAndPresentImpl` (T-003) | `toohuman_017.log`: `0.1a` cutscene (1,536–2,274 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,450–4,850 d/f) | `0.1a` 49.9–50.6 ms · `0.1b` 49.9 ms (gpu 47.9) · `0.1c` 50.3–66.7 ms (gpu 57–63); matches 103a | **Each paint waits on the GPU in `imgwait`: 87.7–90.7 of 94.3–97.5 ms (idle), 101–119 of 110–126 ms (combat), once per paint; UI-thread CPU only 6.2–6.8 ms** | **Measured:** H-PR1's ~96 ms per paint is a GPU-completion wait in an image-replace branch. **Hypothesis H-PR1a:** `swapchain_format` is never assigned, so the final-effect pipeline is destroyed and recreated every paint after waiting for the previous paint. Next: T-004 one-line fix (own run). |
 | **103p** | Performance, visually invariant (`R103p-paintfix`, SDK `7190b4a`, T-004): keep the swapchain paint pipeline between paints (H-PR1a), cvar `vulkan_present_keep_swapchain_pipeline` | `toohuman_018.log`: `0.1a` cutscene (1,540–2,310 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,380–4,890 d/f) | `0.1b` 50.0 ms (gpu 48.3) · `0.1c` 66.5 ms (gpu 61.0); p50 unchanged | **Paints keep up with guest frames** (idle 80 paints / 40 refreshes per 2 s, was 21 / 42); `imgwait#0`; paint 96 → 25 ms. **New:** CP `submit` 0.1 → 13.4 ms, `pres` 6.8 → 19.9 ms; idle 67 ms frames 3% → 13%, >100 ms 0 → 7 | **H-PR1a confirmed; user: "notably smoother", ~20 FPS, with hitching every few seconds.** New hypothesis H-PR2: queue-lock contention during a blocking present. |
+| **103q** | Instrumentation only (`R103q-qlock`, SDK `36ddc5a`, T-005): queue-lock wait vs Vulkan call at the CP submit, refresher submit, UI submit and UI present (`[port-perf-qlock]`, `qlock[]` in `[port-perf-cp]`), queue layout (`[port-perf-qinfo]`) | `toohuman_019.log`: deployed, smoke check only (menus) | Menus: 16.8 ms per paint, ~60 paints/s | `shared_queue=1` (present = graphics family 0, queue 0); family 0 has `avail=3 enabled=1`. Menus: every lock wait 0.0 ms, `max` ≤ 0.2 ms | **Deployed, smoke check passed.** Awaiting benchmark segments. |
 
 ---
 
@@ -864,6 +865,26 @@ Every run strictly adheres to:
   3. **Measured side effect:** the CP thread now loses ~13 ms per frame in vkQueueSubmit and ~13 ms more in RefreshGuestOutputImpl (idle), up to 33 / 39 ms in the cutscene. This used to be idle time spent waiting for the GPU (`wfn` 12.3 → 0), so p50 is unchanged, but it makes some guest frames miss a vblank.
   4. **New hypothesis H-PR2:** queue-lock contention. `VulkanDevice::Queue` has one `std::recursive_mutex` (`include/rex/ui/vulkan/device.h:246`). The UI thread holds it for the whole of vkQueuePresentKHR (`vulkan_presenter.cpp`, present `AcquireQueue`), which now blocks for vsync / a free swapchain image (FIFO). The CP thread's vkQueueSubmit (`vulkan/command_processor.cpp:6195`) and the refresher submit in `RefreshGuestOutputImpl` take the same lock (if the present queue is the graphics queue 0, which is likely on Adreno). Painting each guest frame twice doubles the time the lock is held. **Measurement:** time lock acquisition separately from the Vulkan call for the CP submit, the refresher submit, and the UI submit/present, and log whether present and graphics share a queue (card T-005, instrumentation only).
   5. Temperature 64–77.7 °C, no change in the pattern.
+
+---
+
+### Run 103q: Queue-Lock Wait Timers (`R103q-qlock`)
+- **Context:** card T-005 (`tasks/done/T-005-queue-lock-timers.md`). Instrumentation only: clock reads and relaxed atomics around existing queue-lock sites, no behavior change. SDK `36ddc5a`. Deployed 2026-11-22 15:54 (jniLibs, install copy and APK libs checked with `cmp`).
+- **Hypothesis tested:** *H-PR2*: the CP thread's vkQueueSubmit (`submit=13.4ms` idle in Run 103p) and the refresher submit wait on the queue mutex held by the UI thread through a blocking vkQueuePresentKHR. Alternative *H-PR2b*: the driver blocks inside vkQueueSubmit with the lock free.
+- **Smoke check (`toohuman_019.log`, menus only, verbatim, prefix trimmed):**
+  ```text
+  [15:54:16.878] [port-perf-qinfo] family=0 flags=0x9B avail=3 enabled=1
+  [15:54:16.878] [port-perf-qinfo] family=1 flags=0x8 avail=1 enabled=1
+  [15:54:17.386] [port-perf-qinfo] present_family=0 graphics_family=0 shared_queue=1
+  [15:54:19.903] [port-build] build_tag=R103q-qlock date=Nov 22 2026 time=15:52:25
+  [15:57:06.609] [port-perf-cp] pm4=16.4ms busy=1.4ms waits=15.0ms[wfn=0.0 wrm_mem=15.0 wrm_reg=0.0] wrm=16/f spun=1/f iters=23796/f | issue=0.4 swap=0.9 pres=0.6 def_exec=0.2 intr=0.0(#2/f) pbe=0.0 rest=0.1 | qlock[sub_wait=0.0 sub_call=0.1 slow#0 max=0.2]
+  [15:57:06.610] [port-perf-present] win=2004ms refresh=59 mode[ui=59 guest=0 none=0] refr_impl=0.5ms | paint_ui=119(33.8ms) paint_guest=0(0.0ms) paint_max=19.6ms | await=0.0 acq=33.0 submit=0.1 qpres=0.4 | req_lat=7.6ms(#59)
+  [15:57:06.610] [port-perf-qlock] win=2004ms refresh=59 | refr#59 wait=0.0 call=0.0 slow#0 max=0.0 | ui_sub#119 wait=0.0 call=0.1 slow#0 max=0.1 | ui_pres#119 wait=0.0 call=0.4 slow#0 max=0.0
+  ```
+  - **Measured (queue layout):** present and graphics share one queue (family 0, index 0), so they share one mutex. That is the precondition for H-PR2. Family 0 (graphics/compute/transfer/sparse) has 3 queues available and 1 enabled, so a separate present queue is possible as a later fix.
+  - Menu baseline: no lock contention (every `wait` 0.0, `max` ≤ 0.2 ms). In menus the UI thread blocks in vkAcquireNextImageKHR (`acq=33.0` per refresh = ~16.5 ms per paint), not in present (`ui_pres call` 0.4 per refresh), which is why the lock is free. The 3D segments are the test.
+  - No `Failed to open`. All new markers print.
+- **Result / Verdict:** pending the benchmark segments (0.1a, 0.1b, 0.1c) and the user's visual check.
 
 ---
 
