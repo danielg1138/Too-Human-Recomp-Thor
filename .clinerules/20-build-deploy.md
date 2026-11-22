@@ -15,8 +15,10 @@ cp sdk/rexglue-sdk/out/linux-arm64/librexruntime.so sdk/rexglue-sdk/out/linux-ar
 cmp sdk/rexglue-sdk/out/linux-arm64/librexruntime.so  port/android/app/src/main/jniLibs/arm64-v8a/librexruntime.so
 cmp sdk/rexglue-sdk/out/linux-arm64/librexgpu-xenos.so port/android/app/src/main/jniLibs/arm64-v8a/librexgpu-xenos.so
 
-# 3. ⚠️ UNVERIFIED: build and install the APK (package com.toohuman.recomp)
-(cd port/android && ./gradlew assembleDebug)
+# 3. Build and install the APK (package com.toohuman.recomp). Verified 2026-11-22 (Run 103a).
+#    No JDK is on PATH: Homebrew's keg-only openjdk@21 is needed (Gradle 8.12 / AGP 8.7.3; JDK 27 is too new).
+#    Check the APK's lib/arm64-v8a/librex*.so with unzip + cmp: the APK size can stay the same between builds.
+(cd port/android && JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ./gradlew assembleDebug)
 adb install -r port/android/app/build/outputs/apk/debug/app-debug.apk
 
 # 4. Launch (from scripts/android/thor_boot_profile.sh)
