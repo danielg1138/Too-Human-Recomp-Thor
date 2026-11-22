@@ -32,3 +32,13 @@ Suggested split into cards: one card per item (a)–(e), each adding a counter a
 - The Mac SDK build is broken by stale PCHs after a macOS update (low priority; needs a clean reconfigure of `out/build/mac-arm64`).
 - One Android deploy step isn't verified yet (`./gradlew assembleDebug` + `adb install -r`). Log pull path (`/sdcard/toohuman/user/logs/toohuman_NNN.log`) and config (`port/android/toohuman_thor.toml`) are verified. Confirm Gradle install on first use and update `.clinerules/20-build-deploy.md`.
 - Rebuilding `librexruntime.so` from the committed source gives a binary that differs from the deployed one. Hypothesis: only the embedded build/version string. Check `[port-build]` in the first new log.
+
+## Session handoff notes
+_Plan session 1 (2026-11-22). Delete each item once a RUN_LOG entry or card covers it._
+- **Confirmed (code + Run 102 log):** on Android only `CoarsePerfTimer` timers run. `ScopedPerfTimer` ones (`wait`, `ib`, `t0`, `const`, `oth`) are compiled out (`PORT_PERF_FINE_TIMERS` undefined), hence `wait=0.0ms(#558)`. T-001 adds coarse wait timers.
+- **Arithmetic (Run 102 idle):** `pm4` 48.3 = `issue` 26.2 (incl. `wfn` 7.7) + `pres` 8.2 + ~13.9 ms untimed. T-001 `[port-perf-cp]` splits the untimed part.
+- **Code fact:** `WAIT_REG_MEM` spins on `sched_yield`, so CP thread CPU% (79%) cannot separate work from waiting.
+- **Hypothesis:** swapchain is FIFO (presentation mode 2), so the presenter uses kUIThreadOnRequest (src/ui/presenter.cpp:1316). Acquire/present likely run on the UI thread, not CP. Measure in T-002.
+- **Confirmed:** Run 103(e) answered. [port-discovery] is deduplicated per address (function_dispatcher.cpp:154). Run 102 log: 60 lines = 60 unique addresses. No card needed.
+- **Workflow lesson (seen 3x):** Qwen goes off-script when it has to decide (invented cards, tags, RUN_LOG edits). Scripts in scripts/cline/ work. For code cards, send Qwen a direct message with explicit line ranges; T-001 worked that way.
+- **Next:** T-002 = presenter/paint-thread timers (Run 103(a) part 2: src/ui/presenter.cpp, src/ui/vulkan/vulkan_presenter.cpp). Then a log-summary script, then deploy Run 103a to the Thor.
