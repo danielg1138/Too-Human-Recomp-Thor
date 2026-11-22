@@ -32,3 +32,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | Run 103a-3 | Deployed + benchmark (`toohuman_017.log`), H-PR1 located in `imgwait` | `run-103a3` (both repos) |
 | T-004 | Keep swapchain paint pipeline (H-PR1a fix) + `pipe_wait#`/`pipe_new#` | SDK `7190b4a` |
 | Run 103p | Deployed + benchmark (`toohuman_018.log`), H-PR1a confirmed, H-PR2 found | `run-103p` (both repos) |
+| T-005 | Queue-lock wait vs call timers (`[port-perf-qlock]`, `qlock[]`, `[port-perf-qinfo]`), tag `R103q-qlock` | SDK `36ddc5a` |

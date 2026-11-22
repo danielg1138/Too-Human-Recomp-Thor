@@ -212,7 +212,16 @@ Success = no `error:` lines; steps 2-5 print ≥ 1; step 6 lists only `src/graph
 | `ui_sub wait` or `ui_pres wait` large (UI waits on the CP) | Contention goes both ways; record it, it also delays paints |
 | `slow#` / `max` high but averages small | Contention is bursty; compare `max` timestamps with `[port-spike]` lines for the hitching |
 
-## Act report (filled in after the edit)
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+## Act report (2026-11-22, Claude Code)
+- Files changed: `src/graphics/command_processor.cpp` (+11/-3), `src/graphics/vulkan/command_processor.cpp` (+23), `src/ui/presenter.cpp` (+17), `src/ui/vulkan/vulkan_presenter.cpp` (+30/-3), `src/ui/vulkan/vulkan_device.cpp` (+6).
+- Build: both libs linked, no `error:` lines. `port-perf-qlock` in librexruntime.so: 1; `port-perf-qinfo`: 2 (device + swapchain sites); `sub_wait=` in librexgpu-xenos.so: 1; `R103q-qlock`: 1. `diff --stat` lists only the five card files.
+- Anything unexpected: none. `queue_families` / `queue_family_count` are in scope at C1 (declared ~383-385, same function).
+
+## Review (2026-11-22, Claude Code)
+- A1-A5, B1-B7, C1 applied as written. `[port-perf-qlock]`: 17 placeholders / 17 arguments. `[port-perf-cp]`: 4 placeholders and 4 arguments added.
+- `llvm-nm`: `g_port_qlock` is defined (`B`) in librexruntime.so and the three `qwait` counters are defined (`b`) in librexgpu-xenos.so, so no extern is left unresolved across libraries.
+- The `ui_sub` wait starts at `port_submit_start`, which is taken before `AcquireQueue`, so it covers only the lock wait. `ui_sub call` includes the second fence-only submit, under the same lock.
+- The CP qlock timer is gated on `gpu_coarse_timers` like `submit`, so `sub_call = submit - sub_wait` holds. Presenter timers are unconditional, as T-002's are.
+- Behavior: same calls in the same order under the same locks. The refresher's `if` now tests a stored `VkResult`, which is equivalent.
+- Hard constraints: no `include/` change, new state is file-scope in `.cpp` files, no generated code.
+- SDK commit `36ddc5a`. Not deployed yet.
