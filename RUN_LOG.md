@@ -35,6 +35,7 @@ Every run strictly adheres to:
 | **102** | M0/M1 baseline (`M0-telemetry-v2`) | `toohuman_015_full.log`: `0.1a` cutscene (1,557–2,287 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,450–4,800 d/f), Attract #2 (~15,080 d/f) | `0.1a` 49.8–50.9 ms (gpu 46.8–56.8) · `0.1b` 49.8–50.1 ms (gpu 48.0–48.3) · `0.1c` 66.1–66.6 ms sustained (gpu 59.4–64.3) · Attract #2 99.7 ms (gpu 95.6) | GPU: main 2x RT `0x0C84000` 27.8 ms idle / 32–39 ms combat; fixed `xfer` ~7 ms + resolves ~5 ms in every scene. CP thread ≤40 ms (idle) / ≤50 ms (combat) excluding fence wait (co-bottleneck hypothesis). Combat spikes 184–400 ms co-occur with `io_reads` and window `prim=67 ms`/`bind=18 ms`; not with interp or pso_new. | **M1 done, re-audited 11-09** (see the Run 102 correction note and the plan's M1 re-audit). Next: Run 103 instrumentation. |
 | **103a** | Instrumentation only (`R103-instr`, SDK `71c4306`): `[port-perf-cp]` CP busy/wait split + `[port-perf-present]` presenter timers | `toohuman_016.log`: `0.1a` cutscene (~1,900 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,560–4,950 d/f) | `0.1a` 50.2 ms · `0.1b` 50.0 ms (gpu 48.6) · `0.1c` 66.5 ms (gpu 62.3); matches Run 102 | CP busy excl. waits: 16.5 / 27.5 / 37.4 ms. **Presents (UI thread): ~10/s in 3D vs ~20/s guest frames; each paint ~96–128 ms, none of it in await/acquire/submit/present** | **Measured:** H-C1 rejected for cutscene/idle (busy < 30 ms), holds for combat (busy ~37 ms). **New hypothesis H-PR1:** on-screen rate in 3D is half the guest rate; cause untimed inside `PaintAndPresentImpl`. |
 | **103a-3** | Instrumentation only (`R103-paint`, SDK `1a25f8d`): `[port-perf-paint]` segment timers inside `PaintAndPresentImpl` (T-003) | `toohuman_017.log`: `0.1a` cutscene (1,536–2,274 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,450–4,850 d/f) | `0.1a` 49.9–50.6 ms · `0.1b` 49.9 ms (gpu 47.9) · `0.1c` 50.3–66.7 ms (gpu 57–63); matches 103a | **Each paint waits on the GPU in `imgwait`: 87.7–90.7 of 94.3–97.5 ms (idle), 101–119 of 110–126 ms (combat), once per paint; UI-thread CPU only 6.2–6.8 ms** | **Measured:** H-PR1's ~96 ms per paint is a GPU-completion wait in an image-replace branch. **Hypothesis H-PR1a:** `swapchain_format` is never assigned, so the final-effect pipeline is destroyed and recreated every paint after waiting for the previous paint. Next: T-004 one-line fix (own run). |
+| **103p** | Performance, visually invariant (`R103p-paintfix`, SDK `7190b4a`, T-004): keep the swapchain paint pipeline between paints (H-PR1a), cvar `vulkan_present_keep_swapchain_pipeline` | `toohuman_018.log`: deployed, smoke check only (menus) | Menus: 16.8 ms per paint, ~60 paints/s | Menus: `pipe_new#1` once then 0, `imgwait#0`, paint CPU 0.4 ms (was 5.4–6.1) | **Deployed, smoke check passed.** Awaiting benchmark segments. |
 
 ---
 
@@ -801,6 +802,21 @@ Every run strictly adheres to:
   3. **Measurement to prove/disprove H-PR1a:** T-004, a one-line performance fix (assign `swapchain_effect_pipeline.swapchain_format = paint_context_.swapchain_render_pass_format;` after a successful `CreateGuestOutputPaintPipeline`). Expected if true: `imgwait` count → 0, `total` per paint → ~16.7–33 ms in 3D, presents/s ≈ guest refreshes/s (~20 in idle), `guest` CPU drops from ~6 ms to < 1 ms. Visually invariant (the same pipeline is rebuilt each time today). Its own run.
   4. The cutscene shows the same pattern (steady stretch 15:23:48–15:23:54: 95.4–96.2 ms per paint, 87.8–88.9 ms `imgwait`). Temperature peaked at 82.8 °C for one window in combat (15:25:42), otherwise 69–78 °C.
   5. **User observation (2026-11-22):** no clear sense of the visuals; "about the same as last run", as expected for an instrumentation-only run.
+
+---
+
+### Run 103p: Keep the Swapchain Paint Pipeline (`R103p-paintfix`)
+- **Context:** card T-004 (`tasks/done/T-004-paint-pipeline-format.md`). Performance change, visually invariant, plus counters `pipe_wait#` / `pipe_new#`. SDK `7190b4a`. Deployed 2026-11-22 15:35 (jniLibs and APK libs checked with `cmp`). The device `toohuman.toml` doesn't set the new cvar, so it is at its default (on).
+- **Hypothesis tested:** *H-PR1a*: the per-paint `imgwait` (~90 ms in 3D, Run 103a-3) is the swapchain-pipeline branch, firing because `swapchain_format` is never assigned. Storing it should remove the wait and the per-paint pipeline rebuild.
+- **Smoke check (`toohuman_018.log`, menus only, verbatim, prefix trimmed):**
+  ```text
+  [15:36:03.771] [port-build] build_tag=R103p-paintfix date=Nov 22 2026 time=15:34:14
+  [15:38:45.650] [port-perf-paint] win=2016ms n=120 total=16.8ms cpu=0.5ms max=24.3ms | reset=0.0 acq_blk=16.3 consume=0.0 guest=0.1 (refwait=0.0#0 imgwait=0.0#0) upd=0.0 ui=0.1 tail=0.1 unacct=0.2 | pipe_wait#0 pipe_new#1
+  [15:38:47.650] [port-perf-paint] win=2000ms n=119 total=16.8ms cpu=0.4ms max=20.1ms | reset=0.0 acq_blk=16.4 consume=0.0 guest=0.1 (refwait=0.0#0 imgwait=0.0#0) upd=0.0 ui=0.1 tail=0.1 unacct=0.2 | pipe_wait#0 pipe_new#0
+  ```
+  - Menus, vs Run 103a-3 (`15:22:41`: `cpu=6.0ms guest=5.7 imgwait=0.0#119`): the pipeline is created once (`pipe_new#1`) and then kept; `imgwait#0`; `guest` 5.7 → 0.1 ms; paint CPU 6.0 → 0.4 ms. Paints are still vsync-bound at 16.8 ms, now almost entirely in `acq_blk` (vkAcquireNextImageKHR).
+  - No `Failed to open`. New markers print.
+- **Result / Verdict:** pending the benchmark segments (0.1a, 0.1b, 0.1c) and the user's visual check.
 
 ---
 
