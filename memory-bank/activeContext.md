@@ -1,6 +1,6 @@
 # Active Context (update after every run)
 
-**As of:** 2026-11-22 (Plan role now in Claude Code; Act role still Qwen via `/execute-card` when used)
+**As of:** 2026-11-22 (Claude Code is the primary agent; the Cline Plan/Act split is optional, see `.clinerules/10-workflow-roles.md`)
 **Last completed run:** Run 103a, CP busy/wait split + presenter timers on the Thor (`toohuman_016.log`, build `R103-instr`). See `RUN_LOG.md`.
 **Deployed build:** Android jniLibs and the installed APK match SDK commit `71c4306` (tag `run-103`).
 
@@ -32,5 +32,4 @@ Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a m
 _Delete each item once a RUN_LOG entry or card covers it._
 - **Confirmed (code):** on Android only `CoarsePerfTimer` timers run. `ScopedPerfTimer` ones (`wait`, `ib`, `t0`, `const`, `oth`) are compiled out (`PORT_PERF_FINE_TIMERS` undefined), so those fields print 0.0 ms. Use coarse timers in new cards.
 - **Code fact:** `WAIT_REG_MEM` spins on `sched_yield` (~18,700 iterations, ~10 ms per frame in 3D), so CP thread CPU% cannot separate work from waiting. A candidate for M2c (event wait) once it matters.
-- **Workflow lessons (Qwen as Act):** it goes off-script when it has to decide, and turned "add X after Y" into "replace Y with X" (T-002). Give explicit line ranges and say "keep line Y; insert X on the next line". Scripts in `scripts/cline/` work.
 - **Tooling:** read Thor logs only through `scripts/android/thor_log.py` (`pull`, `digest --all --from/--to`, `window`, `grep`).

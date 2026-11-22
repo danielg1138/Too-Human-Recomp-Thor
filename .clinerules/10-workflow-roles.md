@@ -1,59 +1,36 @@
-# Workflow: Orchestrator (Plan mode) + Coder (Act mode)
+# Workflow (Claude Code, since 2026-11-22)
 
-Plan mode runs a strong model (Claude). Act mode runs a local model (Qwen) with a small context window.
-The handoff between them is a **task card** in `tasks/active/`.
+The primary agent is Claude Code in the Claude desktop app. It plans, edits, builds, deploys to the Thor, commits and documents runs itself.
+The older Cline split (OpenRouter Claude as Plan, local Qwen as Act) is optional and described at the end.
 
-## If you are in PLAN MODE (orchestrator)
-1. At the start of a session, read every file in `memory-bank/`, then the last 2 run sections of `RUN_LOG.md`.
-2. Decide the next single step. Respect the plan in `docs/PLAN_THOR_30FPS_V2.md` and the evidence rules.
-3. Write one task card: copy `tasks/TEMPLATE.md` to `tasks/active/T-NNN-short-name.md`. The card must be self-contained:
-   - exact file paths and function names, with line numbers where useful
-   - the exact change (snippets or diff-style if it's subtle)
-   - the exact build/verify commands, and what output means success
-   - a list of things NOT to touch
-   Keep each card under ~150 lines and to one subsystem. Split big work into several cards.
-4. Tell the user to switch to Act mode and say "Execute tasks/active/T-NNN-….md".
-5. After Act finishes, review the diff (`git -C sdk/rexglue-sdk diff`). Check it against the card and the hard constraints.
-6. After a test run, write the `RUN_LOG.md` entry (Hypothesis → Measurement → Result → Verdict, quoting log lines), update `memory-bank/activeContext.md` and `progress.md`, and move the card to `tasks/done/`.
+## Session start
+1. Read every file in `memory-bank/`, the files in `.clinerules/`, and the latest run section of `RUN_LOG.md`.
+2. Check `tasks/active/` and `git status` in both repos (project root and `sdk/rexglue-sdk`, branch `too-human`) for unfinished work.
+3. At the start of a new session, delete handoff notes in `memory-bank/activeContext.md` that a `RUN_LOG.md` entry or a card now covers.
 
-## If you are in ACT MODE (coder)
-1. Read **only** the task card you were given and the files it names. Don't read `RUN_LOG.md`, `DEVLOG.md`, or `docs/` unless the card says to.
-2. Do exactly what the card says. No extra refactors, renames, formatting changes, or "improvements".
-3. Run the build/verify commands from the card. If a command fails twice, **stop**. Report the exact error and don't improvise.
-4. Never touch anything in the card's "Do not touch" list, or anything listed as NEVER in `00-project-core.md`.
-5. When done, fill in the card's "Act report" section: files changed, commands run, and their last lines of output. Then stop.
-6. Don't commit, tag, or write `RUN_LOG.md`. Plan mode does that after review.
+## Per change (a "card")
+1. Pick the next single step from `docs/PLAN_THOR_30FPS_V2.md` and the evidence rules. One subsystem, one change per run; performance and visual changes never in the same run.
+2. For anything bigger than a few lines, write the plan as a card first (`tasks/TEMPLATE.md` → `tasks/active/T-NNN-short-name.md`) and get the user's OK on it before editing. Small fixes can skip the card; say so in the commit message.
+3. Make the edit, run the card's build/verify commands, and review the diff against the card and the hard constraints in `00-project-core.md` (no generated code, no header layout changes, file-static state only).
+4. Commit, in this order:
+   - SDK: `git -C sdk/rexglue-sdk add -A && git -C sdk/rexglue-sdk commit -m "T-NNN: …"`
+   - Regenerate the patch: `git -C sdk/rexglue-sdk diff main > patches/rexglue-runtime-patches.patch`
+   - Append a short review to the card, move it to `tasks/done/`, then commit the project repo with the same message.
+   - Commit after every reviewed card. Pushing needs the user's OK.
 
-## Git checkpoints (Plan mode, after a card is reviewed and verified)
-- SDK: `git -C sdk/rexglue-sdk add -A && git -C sdk/rexglue-sdk commit -m "T-NNN: …"`
-- Project: `git add -A && git commit -m "T-NNN: …"`
-- After each completed **run**, tag both repos: `run-NNN`.
-- Then regenerate the patch: `git -C sdk/rexglue-sdk diff main > patches/rexglue-runtime-patches.patch`
-- To undo a bad card: `git -C sdk/rexglue-sdk checkout -- .` (uncommitted) or `git -C sdk/rexglue-sdk reset --hard <last-good-tag>`.
+## Per run on the Thor
+1. Deploy with `20-build-deploy.md` (copy `.so` files, `cmp`, Gradle with `JAVA_HOME`, `adb install -r`, check the libs inside the APK).
+2. Smoke check within ~30 s of launch, then again after boot: `python3 scripts/android/thor_log.py pull --expect-tag <tag>`. Never read a raw log into context.
+3. The user plays the benchmark segments and reports when done, with rough times per segment and what they saw.
+4. As soon as the user reports done: pull the log, then `adb shell am force-stop com.toohuman.recomp` without asking (thermals).
+5. Analyze on matched segments (`digest --all --from/--to`, `window`), then write the `RUN_LOG.md` entry (Hypothesis → Measurement → Result → Verdict, quoting `window` lines), record the user's visual observation, update `memory-bank/activeContext.md` and `progress.md`, commit, and tag both repos `run-NNN`.
 
-## Card handoff protocol (replaces Plan steps 3-4 above, and the file/git parts of step 6 and "Git checkpoints")
-Plan mode cannot write project files or run git. So:
-- **Plan stages cards** at `/tmp/toohuman-T-NNN-short-name.md` (extra staged files also use the `/tmp/toohuman-` prefix).
-- **Act runs `/execute-card` in a new task.** Do not toggle to Act inside a long Plan conversation: that loads the whole Plan history into the small context of Act. The skill copies the card into `tasks/active/`, executes it, and fills in its Act report.
-- **Only one card in `tasks/active/` at a time.**
-- **Plan reviews** the Act report of the card plus `git diff`. If approved, Plan writes `/tmp/toohuman-T-NNN-review.md`: first line `APPROVED`, then `sdk_commit: yes|no`, then `message: T-NNN: ...`, then review notes.
-- **Act runs `/commit-card`**: commits the SDK (if requested), regenerates `patches/`, appends the review to the card, moves it to `tasks/done/`, and commits the project repo.
-- Run tags (`run-NNN`) and `RUN_LOG.md` / `memory-bank/` updates are staged by Plan as their own small cards.
-- `/tmp` is cleared on reboot: execute staged cards the same day, or ask Plan to re-stage them.
+## Session breaks
+Claude Code caches the prompt and compacts long contexts, so sessions don't need to be short. Suggest **"Good time to start a new session"** at a documented run boundary (RUN_LOG entry, memory-bank, tags done), or when the next step needs a large unexplored area of code. Never suggest a break while a diff is uncommitted or findings exist only in the chat. Before suggesting it, make sure every finding is in the repo (`activeContext.md` handoff notes, marked Hypothesis or Confirmed), and give the user an opening message for the next session.
 
-## Session breaks (Plan mode)
-Long conversations get more expensive with every message, so Plan mode works in short sessions and stops at natural break points.
-
-**Prompt the user with "Good time to start a new Plan conversation"** when any of these is true:
-1. A run is fully documented: `RUN_LOG.md` entry, `memory-bank/` updated, card in `tasks/done/`, both repos tagged.
-2. A card has been reviewed and committed, and the next card needs reading a part of the code not yet explored in this session.
-3. The session has done a lot of code or log reading (rough guide: 15+ read/search calls), or earlier output has started to need re-reading.
-
-**Do not suggest a break** while Act is running a card, while a diff is waiting for review or commit, or while findings exist only in the chat.
-
-**Before prompting, do the handoff:**
-1. Make sure every finding not yet in the repo is saved under `## Session handoff notes` in `memory-bank/activeContext.md`, marked Hypothesis or Confirmed per the evidence rules (stage this as a small card).
-2. State in a few lines: the last committed card or tag, the next card, and whether the Thor is needed next.
-3. Give the user an opening message for the new session, e.g. "Plan mode: resume. Read memory-bank/, tasks/active/, and the latest RUN_LOG.md run section. Next: write T-00N."
-
-**At the start of a new session**, delete handoff notes that are now covered by a `RUN_LOG.md` entry or a card, so `activeContext.md` stays short.
+## Optional: Cline split (Plan = OpenRouter Claude, Act = local Qwen)
+Still usable for cheap coding of well-specified cards:
+- Plan stages a card at `/tmp/toohuman-T-NNN-short-name.md`; Act runs `/execute-card` in a **new** task (the `.cline/skills/execute-card` skill, `scripts/cline/stage_card.sh`). Only one card in `tasks/active/` at a time.
+- Act reads only the card and the files it names, does exactly what it says, runs its verify commands, stops after two failures of the same step, fills in the Act report, and never commits or edits `RUN_LOG.md`.
+- Plan reviews and writes `/tmp/toohuman-T-NNN-review.md` (`APPROVED` / `sdk_commit: yes|no` / `message: T-NNN: …` / notes); Act runs `/commit-card` (`scripts/cline/commit_card.sh`).
+- Lessons: Qwen goes off-script when it has to decide, and turned "add X after Y" into "replace Y with X" (T-002). Give exact line ranges and say "keep line Y; insert X on the next line". Always review the diff before committing.

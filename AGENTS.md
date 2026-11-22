@@ -52,4 +52,5 @@ Before launching `toohuman` for a test run, verify every item on this checklist:
 ## Rule 8: Git Checkpoints
 - Both the project root and `sdk/rexglue-sdk` (branch `too-human`) are git repos. Commit after every reviewed task card, and tag both repos `run-NNN` after every documented run.
 - `snapshot-run102` is the known-good handoff state (2026-11-21). A full frozen copy is at `~/Snapshots/too-human-2026-11-21-run102/`. Never modify it.
-- Workflow roles (Plan = orchestrator, Act = coder) are defined in `.clinerules/10-workflow-roles.md`.
+- The workflow (session start, cards, Thor runs, session breaks) is defined in `.clinerules/10-workflow-roles.md`. Claude Code is the primary agent since 2026-11-22; the Cline Plan/Act split is optional.
+- **At the start of every session, read `memory-bank/` and all of `.clinerules/`** (core rules, workflow, exact build/deploy/ADB commands). They are not loaded automatically.

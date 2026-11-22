@@ -20,7 +20,7 @@
 ## Run history
 Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVLOG.md`, `docs/`, `docs/history/`.
 
-## Task log (Cline era)
+## Task log
 | Card | Result | Commit/tag |
 |---|---|---|
 | — | Handoff snapshot | `snapshot-run102` (both repos) |
