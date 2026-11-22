@@ -41,4 +41,6 @@ _Plan session 1 (2026-11-22). Delete each item once a RUN_LOG entry or card cove
 - **Hypothesis:** swapchain is FIFO (presentation mode 2), so the presenter uses kUIThreadOnRequest (src/ui/presenter.cpp:1316). Acquire/present likely run on the UI thread, not CP. Measure in T-002.
 - **Confirmed:** Run 103(e) answered. [port-discovery] is deduplicated per address (function_dispatcher.cpp:154). Run 102 log: 60 lines = 60 unique addresses. No card needed.
 - **Workflow lesson (seen 3x):** Qwen goes off-script when it has to decide (invented cards, tags, RUN_LOG edits). Scripts in scripts/cline/ work. For code cards, send Qwen a direct message with explicit line ranges; T-001 worked that way.
-- **Next:** T-002 = presenter/paint-thread timers (Run 103(a) part 2: src/ui/presenter.cpp, src/ui/vulkan/vulkan_presenter.cpp). Then a log-summary script, then deploy Run 103a to the Thor.
+- **Done:** T-002 presenter/paint-thread timers ([port-perf-present]) committed 2026-11-22 after review fixes (restored `<cctype>`, indent). Built, not deployed.
+- **Workflow lesson:** Qwen turned "add X after Y" into "replace Y with X" (T-002 P6). In cards, say explicitly "keep line Y; insert X on the next line".
+- **Next:** a log-summary script (adb pull + grep `[port-build]`/`[port-perf*]`/`[port-spike]`/`[port-discovery]`), then deploy Run 103a to the Thor (first use of the Gradle install step).

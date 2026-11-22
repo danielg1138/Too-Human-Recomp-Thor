@@ -8252,6 +8252,178 @@ index f270f3c..7407230 100644
  
    auto& platform_io = ImGui::GetPlatformIO();
    platform_io.Platform_SetImeDataFn = PlatformSetImeData;
+diff --git a/src/ui/presenter.cpp b/src/ui/presenter.cpp
+index 7360ed9..e0348cb 100644
+--- a/src/ui/presenter.cpp
++++ b/src/ui/presenter.cpp
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cctype>
++#include <chrono>
+ #include <utility>
+ 
+ #include <rex/assert.h>
+@@ -274,6 +275,33 @@ GuestOutputPaintConfig BuildGuestOutputPaintConfigFromCVar() {
+ 
+ }  // namespace
+ 
++// Run 103(a) part 2: presenter / paint-thread timers. The first four are
++// non-static because vulkan_presenter.cpp declares them extern.
++std::atomic<uint64_t> g_port_pres_await_ns{0};
++std::atomic<uint64_t> g_port_pres_acquire_ns{0};
++std::atomic<uint64_t> g_port_pres_submit_ns{0};
++std::atomic<uint64_t> g_port_pres_qpresent_ns{0};
++static std::atomic<uint64_t> g_port_pres_refresh_count{0};
++static std::atomic<uint64_t> g_port_pres_refresh_impl_ns{0};
++static std::atomic<uint64_t> g_port_pres_mode_none{0};
++static std::atomic<uint64_t> g_port_pres_mode_ui{0};
++static std::atomic<uint64_t> g_port_pres_mode_guest{0};
++static std::atomic<uint64_t> g_port_pres_paint_ui_count{0};
++static std::atomic<uint64_t> g_port_pres_paint_ui_ns{0};
++static std::atomic<uint64_t> g_port_pres_paint_guest_count{0};
++static std::atomic<uint64_t> g_port_pres_paint_guest_ns{0};
++static std::atomic<uint64_t> g_port_pres_paint_max_ns{0};
++static std::atomic<uint64_t> g_port_pres_req_ts_ns{0};
++static std::atomic<uint64_t> g_port_pres_lat_ns{0};
++static std::atomic<uint64_t> g_port_pres_lat_count{0};
++static uint64_t g_port_pres_last_log_ns = 0;  // touched only by the CP thread
++static thread_local bool t_port_in_ui_paint = false;
++static inline uint64_t PortPresNowNs() {
++  return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                      std::chrono::steady_clock::now().time_since_epoch())
++                      .count());
++}
++
+ namespace rex {
+ namespace ui {
+ 
+@@ -483,7 +511,16 @@ void Presenter::PaintFromUIThread(bool force_paint) {
+       // doesn't limit the frame rate.
+       WaitForUITickFromUIThread();
+ 
++      {
++        uint64_t port_req = g_port_pres_req_ts_ns.exchange(0, std::memory_order_relaxed);
++        if (port_req) {
++          g_port_pres_lat_ns.fetch_add(PortPresNowNs() - port_req, std::memory_order_relaxed);
++          g_port_pres_lat_count.fetch_add(1, std::memory_order_relaxed);
++        }
++      }
++      t_port_in_ui_paint = true;
+       paint_result = PaintAndPresent(draw_ui);
++      t_port_in_ui_paint = false;
+       if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedOutdated) {
+         // Request another PaintFromUIThread which will try to recover from the
+         // outdated connection in the next frame (not immediately, so the
+@@ -559,8 +596,13 @@ bool Presenter::RefreshGuestOutput(
+   writable_properties.is_8bpc = false;
+   bool is_active = writable_properties.IsActive();
+   if (is_active) {
+-    if (!RefreshGuestOutputImpl(guest_output_mailbox_writable_, frontbuffer_width,
+-                                frontbuffer_height, refresher, writable_properties.is_8bpc)) {
++    uint64_t port_refresh_start = PortPresNowNs();
++    bool port_refresh_ok =
++        RefreshGuestOutputImpl(guest_output_mailbox_writable_, frontbuffer_width,
++                               frontbuffer_height, refresher, writable_properties.is_8bpc);
++    g_port_pres_refresh_impl_ns.fetch_add(PortPresNowNs() - port_refresh_start,
++                                          std::memory_order_relaxed);
++    if (!port_refresh_ok) {
+       // If failed to refresh, don't send the currently writable image to the
+       // mailbox as it may be in an undefined state. Don't disable the guest
+       // output either though because the failure may be something transient.
+@@ -619,13 +661,21 @@ bool Presenter::RefreshGuestOutput(
+     std::lock_guard<std::mutex> paint_mode_mutex_lock(paint_mode_mutex_);
+     switch (paint_mode_) {
+       case PaintMode::kNone:
++        g_port_pres_mode_none.fetch_add(1, std::memory_order_relaxed);
+         // Neither painting nor window paint requesting is accessible.
+         break;
+       case PaintMode::kUIThreadOnRequest:
++        g_port_pres_mode_ui.fetch_add(1, std::memory_order_relaxed);
++        {
++          uint64_t port_zero = 0;
++          g_port_pres_req_ts_ns.compare_exchange_strong(port_zero, PortPresNowNs(),
++                                                         std::memory_order_relaxed);
++        }
+         // Only window paint requesting is accessible.
+         RequestPaintOrConnectionRecoveryViaWindow(true);
+         break;
+       case PaintMode::kGuestOutputThreadImmediately:
++        g_port_pres_mode_guest.fetch_add(1, std::memory_order_relaxed);
+         // Both painting and window paint requesting are accessible.
+         if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable) {
+           paint_result = PaintAndPresent(false);
+@@ -636,6 +686,48 @@ bool Presenter::RefreshGuestOutput(
+         break;
+     }
+   }
++
++  // Run 103(a) part 2: [port-perf-present] about every 2 s (CP thread only).
++  g_port_pres_refresh_count.fetch_add(1, std::memory_order_relaxed);
++  {
++    uint64_t port_now = PortPresNowNs();
++    if (!g_port_pres_last_log_ns) {
++      g_port_pres_last_log_ns = port_now;
++    }
++    if (port_now - g_port_pres_last_log_ns >= 2000000000ull) {
++      float win_ms = float(port_now - g_port_pres_last_log_ns) / 1000000.0f;
++      g_port_pres_last_log_ns = port_now;
++      uint64_t n = g_port_pres_refresh_count.exchange(0);
++      float f = n ? float(n) : 1.0f;
++      auto per_frame = [f](std::atomic<uint64_t>& a) {
++        return float(a.exchange(0)) / 1000000.0f / f;
++      };
++      uint64_t mode_ui = g_port_pres_mode_ui.exchange(0);
++      uint64_t mode_guest = g_port_pres_mode_guest.exchange(0);
++      uint64_t mode_none = g_port_pres_mode_none.exchange(0);
++      float refr_ms = per_frame(g_port_pres_refresh_impl_ns);
++      uint64_t paint_ui_n = g_port_pres_paint_ui_count.exchange(0);
++      float paint_ui_ms = per_frame(g_port_pres_paint_ui_ns);
++      uint64_t paint_guest_n = g_port_pres_paint_guest_count.exchange(0);
++      float paint_guest_ms = per_frame(g_port_pres_paint_guest_ns);
++      float paint_max_ms = float(g_port_pres_paint_max_ns.exchange(0)) / 1000000.0f;
++      float await_ms = per_frame(g_port_pres_await_ns);
++      float acq_ms = per_frame(g_port_pres_acquire_ns);
++      float submit_ms = per_frame(g_port_pres_submit_ns);
++      float qpres_ms = per_frame(g_port_pres_qpresent_ns);
++      uint64_t lat_n = g_port_pres_lat_count.exchange(0);
++      float lat_ms =
++          float(g_port_pres_lat_ns.exchange(0)) / 1000000.0f / (lat_n ? float(lat_n) : 1.0f);
++      REXLOG_INFO(
++          "[port-perf-present] win={:.0f}ms refresh={} mode[ui={} guest={} none={}] "
++          "refr_impl={:.1f}ms | paint_ui={}({:.1f}ms) paint_guest={}({:.1f}ms) "
++          "paint_max={:.1f}ms | await={:.1f} acq={:.1f} submit={:.1f} qpres={:.1f} | "
++          "req_lat={:.1f}ms(#{})",
++          win_ms, n, mode_ui, mode_guest, mode_none, refr_ms, paint_ui_n, paint_ui_ms,
++          paint_guest_n, paint_guest_ms, paint_max_ms, await_ms, acq_ms, submit_ms, qpres_ms,
++          lat_ms, lat_n);
++    }
++  }
+   // Handle GPU loss when not in the middle of the function anymore, and
+   // lifecycle management from the GPU loss callback is fine on the UI thread.
+   if (host_gpu_loss_callback_) {
+@@ -1497,7 +1589,21 @@ bool Presenter::InSurfaceOnMonitorFromUIThread() const {
+ Presenter::PaintResult Presenter::PaintAndPresent(bool execute_ui_drawers) {
+   assert_false(execute_ui_drawers && !is_in_ui_thread_paint_);
+   assert_true(surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable);
++  uint64_t port_paint_start = PortPresNowNs();
+   PaintResult result = PaintAndPresentImpl(execute_ui_drawers);
++  uint64_t port_paint_ns = PortPresNowNs() - port_paint_start;
++  if (t_port_in_ui_paint) {
++    g_port_pres_paint_ui_count.fetch_add(1, std::memory_order_relaxed);
++    g_port_pres_paint_ui_ns.fetch_add(port_paint_ns, std::memory_order_relaxed);
++  } else {
++    g_port_pres_paint_guest_count.fetch_add(1, std::memory_order_relaxed);
++    g_port_pres_paint_guest_ns.fetch_add(port_paint_ns, std::memory_order_relaxed);
++  }
++  uint64_t port_prev_max = g_port_pres_paint_max_ns.load(std::memory_order_relaxed);
++  while (port_paint_ns > port_prev_max &&
++         !g_port_pres_paint_max_ns.compare_exchange_weak(port_prev_max, port_paint_ns,
++                                                         std::memory_order_relaxed)) {
++  }
+   switch (result) {
+     case PaintResult::kPresented:
+       surface_paint_connection_was_optimal_at_successful_paint_ = true;
 diff --git a/src/ui/rex_app.cpp b/src/ui/rex_app.cpp
 index b94fe9e..0c40a4e 100644
 --- a/src/ui/rex_app.cpp
@@ -8284,10 +8456,88 @@ index b94fe9e..0c40a4e 100644
  
    rex::InitLogging(log_config);
 diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
-index 23645ef..969cb17 100644
+index 23645ef..c26bdd6 100644
 --- a/src/ui/vulkan/vulkan_presenter.cpp
 +++ b/src/ui/vulkan/vulkan_presenter.cpp
-@@ -2589,6 +2589,7 @@ VkPipeline VulkanPresenter::CreateGuestOutputPaintPipeline(GuestOutputPaintEffec
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cstddef>
++#include <chrono>
+ #include <cstdint>
+ #include <cmath>
+ #include <cstring>
+@@ -58,6 +59,17 @@ REXCVAR_DEFINE_BOOL(vulkan_allow_present_mode_mailbox, true, "UI/Vulkan",
+ REXCVAR_DEFINE_BOOL(vulkan_allow_present_mode_fifo_relaxed, true, "UI/Vulkan",
+                     "Allow FIFO relaxed present mode");
+ 
++// Run 103(a) part 2: presenter timers (defined in src/ui/presenter.cpp).
++extern std::atomic<uint64_t> g_port_pres_await_ns;
++extern std::atomic<uint64_t> g_port_pres_acquire_ns;
++extern std::atomic<uint64_t> g_port_pres_submit_ns;
++extern std::atomic<uint64_t> g_port_pres_qpresent_ns;
++static inline uint64_t PortPresNowNs() {
++  return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                      std::chrono::steady_clock::now().time_since_epoch())
++                      .count());
++}
++
+ namespace rex {
+ namespace ui {
+ namespace vulkan {
+@@ -1535,8 +1547,10 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+       paint_context_.submission_tracker.GetCurrentSubmission();
+   uint64_t paint_submission_count = uint64_t(paint_context_.submissions.size());
+   if (current_paint_submission_index >= paint_submission_count) {
++    uint64_t port_await_start = PortPresNowNs();
+     paint_context_.submission_tracker.AwaitSubmissionCompletion(current_paint_submission_index -
+                                                                 paint_submission_count);
++    g_port_pres_await_ns.fetch_add(PortPresNowNs() - port_await_start, std::memory_order_relaxed);
+   }
+   const PaintContext::Submission& paint_submission =
+       *paint_context_.submissions[current_paint_submission_index % paint_submission_count];
+@@ -1569,9 +1583,11 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+ 
+   VkSemaphore acquire_semaphore = paint_submission.acquire_semaphore();
+   uint32_t swapchain_image_index;
++  uint64_t port_acq_start = PortPresNowNs();
+   VkResult acquire_result =
+       dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, UINT64_MAX, acquire_semaphore,
+                                 VK_NULL_HANDLE, &swapchain_image_index);
++  g_port_pres_acquire_ns.fetch_add(PortPresNowNs() - port_acq_start, std::memory_order_relaxed);
+   switch (acquire_result) {
+     case VK_SUCCESS:
+     case VK_SUBOPTIMAL_KHR:
+@@ -2195,11 +2211,14 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+       ui_fence_acquisition = ui_submission_tracker_.AcquireFenceToAdvanceSubmission();
+     }
+     VkResult submit_result;
++    uint64_t port_submit_start = PortPresNowNs();
+     {
+       const VulkanDevice::Queue::Acquisition queue_acquisition =
+           vulkan_device_->AcquireQueue(vulkan_device_->queue_family_graphics_compute(), 0);
+       submit_result =
+           dfn.vkQueueSubmit(queue_acquisition.queue(), 1, &submit_info, fence_acqusition.fence());
++      g_port_pres_submit_ns.fetch_add(PortPresNowNs() - port_submit_start,
++                                      std::memory_order_relaxed);
+       if (ui_fence_acquisition.fence() != VK_NULL_HANDLE && submit_result == VK_SUCCESS) {
+         if (dfn.vkQueueSubmit(queue_acquisition.queue(), 0, nullptr,
+                               ui_fence_acquisition.fence()) != VK_SUCCESS) {
+@@ -2236,11 +2255,13 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+   present_info.pSwapchains = &paint_context_.swapchain;
+   present_info.pImageIndices = &swapchain_image_index;
+   present_info.pResults = nullptr;
++  uint64_t port_qpres_start = PortPresNowNs();
+   VkResult present_result;
+   {
+     const VulkanDevice::Queue::Acquisition queue_acquisition =
+         vulkan_device_->AcquireQueue(paint_context_.present_queue_family, 0);
+     present_result = dfn.vkQueuePresentKHR(queue_acquisition.queue(), &present_info);
++    g_port_pres_qpresent_ns.fetch_add(PortPresNowNs() - port_qpres_start, std::memory_order_relaxed);
+   }
+   switch (present_result) {
+     case VK_SUCCESS:
+@@ -2589,6 +2610,7 @@ VkPipeline VulkanPresenter::CreateGuestOutputPaintPipeline(GuestOutputPaintEffec
    VkPipelineInputAssemblyStateCreateInfo input_assembly_state = {};
    input_assembly_state.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
    input_assembly_state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
