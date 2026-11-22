@@ -1,8 +1,8 @@
 # Active Context (update after every run)
 
 **As of:** 2026-11-22 (Claude Code is the primary agent; the Cline Plan/Act split is optional, see `.clinerules/10-workflow-roles.md`)
-**Last completed run:** Run 103a, CP busy/wait split + presenter timers on the Thor (`toohuman_016.log`, build `R103-instr`). See `RUN_LOG.md`.
-**Deployed build:** Android jniLibs and the installed APK match SDK commit `71c4306` (tag `run-103`).
+**Last completed run:** Run 103a-3, paint-path segment timers on the Thor (`toohuman_017.log`, build `R103-paint`, card T-003). See `RUN_LOG.md`.
+**Deployed build:** Android jniLibs and the installed APK match SDK commit `1a25f8d` (tag `run-103a3`).
 
 ## Where we are
 Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a matches Run 102):
@@ -15,15 +15,15 @@ Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a m
 - Main 2x RT `0x0C84000` is the largest GPU item (~28 ms idle, 32–39 ms combat). Fixed cost in every scene: `xfer` ~7 ms, resolves ~5–6.5 ms, ~5 ms gaps (Run 102).
 - **H-C1 (CP co-bottleneck):** rejected for cutscene and idle; holds for combat (busy > 33 ms). The Run 104 trigger (busy > 30 ms) is met only in combat.
 - **Confirmed:** painting runs on the UI thread (FIFO swapchain, `mode[ui=N guest=0]`); acquire/submit/present ≈ 0 ms.
-- **Hypothesis H-PR1 (new, likely the biggest felt problem):** in 3D the screen gets about half the guest frames (~10 FPS in bridge idle). Each UI paint takes ≈ 2 guest frames (~96–128 ms) inside `VulkanPresenter::PaintAndPresentImpl`, outside the four timed calls. It scales with GPU frame time, so plausibly it blocks on GPU work queued behind guest frames. In menus paints are 16.8 ms (vsync).
+- **H-PR1 located (Run 103a-3, counter):** in 3D the screen gets about half the guest frames because each UI paint spends ~90 of ~96 ms (idle) / up to 119 of 126 ms (combat) waiting for GPU completion in an image-replace wait (`imgwait`) inside `PaintAndPresentImpl`, once per paint. UI-thread CPU is only ~6.5 ms per paint.
+- **Hypothesis H-PR1a (code reading):** it is the swapchain-pipeline branch (`src/ui/vulkan/vulkan_presenter.cpp` ~1959). `GuestOutputPaintPipeline::swapchain_format` is never assigned (upstream bug too), so every paint waits for the previous paint, destroys and recreates the final-effect pipeline.
 - **Hypothesis H-P2':** combat spikes of 184–400 ms come from CP-side processing of newly streamed geometry. Needs 103(c).
-- 30 FPS needs GPU ≤30 ms: −18 ms idle, −30 to −34 ms combat. And H-PR1, if true, has to be fixed for any GPU win to reach the screen.
+- 30 FPS needs GPU ≤30 ms: −18 ms idle, −30 to −34 ms combat. H-PR1 has to be fixed for any GPU win to reach the screen.
 
 ## Next step
-1. **User visual check of H-PR1: done.** It wavered between ~10 and ~20 FPS, ~10 more often (recorded in RUN_LOG Run 103a).
-2. **T-003 (Run 103(a) part 3, instrumentation only), done (SDK `1a25f8d`, `tasks/done/T-003-paint-path-timers.md`), built, not deployed. Next: deploy and run it as Run 103(a) part 3 with build tag `R103-paint`.** Finer timers inside `VulkanPresenter::PaintAndPresentImpl` (`src/ui/vulkan/vulkan_presenter.cpp`) to locate the ~100 ms per paint: guest-output mailbox/consume, any fence or semaphore waits, UI drawers, command recording.
-3. Persisted `VkPipelineCache` (boot/first-use stutter) deferred to Run 107 as its own run; needs a pipeline-creation counter first (Rule 2).
-4. Then the rest of Run 103: (b) forced render-pass ends by call site, (c) upload counters, (d) `xfer` breakdown. (e) is done: discovery lines are deduplicated per address (61 unique in `toohuman_016.log`).
+1. **T-004 (performance, visually invariant, own run):** one line in `PaintAndPresentImpl`: set `swapchain_effect_pipeline.swapchain_format = paint_context_.swapchain_render_pass_format;` after a successful `CreateGuestOutputPaintPipeline`. Keep the T-002/T-003 timers. Expect `imgwait#` → 0, paint `total` → 16.7–33 ms, presents/s ≈ guest refreshes/s. Needs a card and the user's OK.
+2. Persisted `VkPipelineCache` (boot/first-use stutter) deferred to Run 107 as its own run; needs a pipeline-creation counter first (Rule 2).
+3. Then the rest of Run 103: (b) forced render-pass ends by call site, (c) upload counters, (d) `xfer` breakdown. (e) is done.
 
 ## Open items / known issues
 - The Mac SDK build is broken by stale PCHs after a macOS update (low priority; needs a clean reconfigure of `out/build/mac-arm64`).

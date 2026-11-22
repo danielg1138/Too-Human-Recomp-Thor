@@ -34,7 +34,7 @@ Every run strictly adheres to:
 | **101** | Step 2.1: D3D Ring Buffer Spin Elimination (`sub_8274F120` cooperative sleep hook) | Ayn Thor Max (Adreno 740 / SD8G2) (`toohuman_009.log`) | `50.1 ms` (cutscene ~2200 draws/f); `33.7 ms` (`p90=50.2 ms`, gameplay ~2780 draws/f); `16.5 ms` (menu) | Guest thread `t9382` CPU utilization dropped from **100% spin → 10.0%** (`S` state, `sleep_ms≈1057/2s`). Sustained thermals held at **60.5°C (cutscene) / ~63°C (gameplay)**. **Audit 11-07 Correction:** "Doubled 3D FPS" and "unclogged memory bus" claims are **withdrawn** (compared ~2200-draw cutscene against ~15000-draw gameplay; Run 097 already measured 50.6 ms on the cutscene without the hook). Gameplay `p50=33.7 / p90=50.2` reflects 33/50 ms vblank alternation (judder). | **Confirmed Fact (CPU & Thermals):** Ringbuffer CPU spin eliminated (100% → 10%); sustained gameplay thermals stabilized at ~63°C. Frame-time effect on matched scenes is unmeasured pending M0 benchmark. |
 | **102** | M0/M1 baseline (`M0-telemetry-v2`) | `toohuman_015_full.log`: `0.1a` cutscene (1,557–2,287 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,450–4,800 d/f), Attract #2 (~15,080 d/f) | `0.1a` 49.8–50.9 ms (gpu 46.8–56.8) · `0.1b` 49.8–50.1 ms (gpu 48.0–48.3) · `0.1c` 66.1–66.6 ms sustained (gpu 59.4–64.3) · Attract #2 99.7 ms (gpu 95.6) | GPU: main 2x RT `0x0C84000` 27.8 ms idle / 32–39 ms combat; fixed `xfer` ~7 ms + resolves ~5 ms in every scene. CP thread ≤40 ms (idle) / ≤50 ms (combat) excluding fence wait (co-bottleneck hypothesis). Combat spikes 184–400 ms co-occur with `io_reads` and window `prim=67 ms`/`bind=18 ms`; not with interp or pso_new. | **M1 done, re-audited 11-09** (see the Run 102 correction note and the plan's M1 re-audit). Next: Run 103 instrumentation. |
 | **103a** | Instrumentation only (`R103-instr`, SDK `71c4306`): `[port-perf-cp]` CP busy/wait split + `[port-perf-present]` presenter timers | `toohuman_016.log`: `0.1a` cutscene (~1,900 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,560–4,950 d/f) | `0.1a` 50.2 ms · `0.1b` 50.0 ms (gpu 48.6) · `0.1c` 66.5 ms (gpu 62.3); matches Run 102 | CP busy excl. waits: 16.5 / 27.5 / 37.4 ms. **Presents (UI thread): ~10/s in 3D vs ~20/s guest frames; each paint ~96–128 ms, none of it in await/acquire/submit/present** | **Measured:** H-C1 rejected for cutscene/idle (busy < 30 ms), holds for combat (busy ~37 ms). **New hypothesis H-PR1:** on-screen rate in 3D is half the guest rate; cause untimed inside `PaintAndPresentImpl`. |
-| **103a-3** | Instrumentation only (`R103-paint`, SDK `1a25f8d`): `[port-perf-paint]` segment timers inside `PaintAndPresentImpl` (T-003) | `toohuman_017.log`: deployed, smoke check only (menus) | Menus: 16.8 ms per paint, ~60 paints/s | Benchmark not played yet | **Deployed, smoke check passed.** Awaiting benchmark segments. |
+| **103a-3** | Instrumentation only (`R103-paint`, SDK `1a25f8d`): `[port-perf-paint]` segment timers inside `PaintAndPresentImpl` (T-003) | `toohuman_017.log`: `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,450–4,850 d/f); 0.1a skipped | `0.1b` 49.9 ms (gpu 47.9) · `0.1c` 50.3–66.7 ms (gpu 57–63); matches 103a | **Each paint waits on the GPU in `imgwait`: 87.7–90.7 of 94.3–97.5 ms (idle), 101–119 of 110–126 ms (combat), once per paint; UI-thread CPU only 6.2–6.8 ms** | **Measured:** H-PR1's ~96 ms per paint is a GPU-completion wait in an image-replace branch. **Hypothesis H-PR1a:** `swapchain_format` is never assigned, so the final-effect pipeline is destroyed and recreated every paint after waiting for the previous paint. Next: T-004 one-line fix (own run). |
 
 ---
 
@@ -766,7 +766,36 @@ Every run strictly adheres to:
   - New build loaded, new line prints, no `Failed to open`. Menu paints are 16.8 ms (vsync), matching Run 103a's menu reference. Segments sum to `total` (`unacct` 0.2 ms).
   - In menus the vsync wait shows up in `acq_blk` (vkAcquireNextImageKHR, ~10.7 ms). T-002's `acq` agrees (33.0 ms paint per refresh vs 21.0 ms acquire per refresh).
   - **Side observation (Hypothesis, not yet relevant):** `imgwait` fires once per paint (`#119`) at 0.0 ms, so one of the two image-replace branches (intermediate image resize or swapchain pipeline format mismatch) is taken on every paint, and `guest` costs 5.7 ms CPU per paint in menus. Check in the 3D segments whether this repeats and how much `guest` costs there.
-- **Result / Verdict:** pending the benchmark segments (0.1a, 0.1b, 0.1c).
+- **Benchmark (user, 2026-11-22):** 15:24 skipped the opening cutscene (0.1a not covered), loaded into the bridge and idled; 15:25 moved forward into combat; 15:26 paused. Segments in the log: idle 15:24:35–15:25:03 (4,305 d/f), combat 15:25:21–15:26:00 (4,450–4,850 d/f), pause 15:26:06–15:26:49 (4,511 d/f, the 3D scene keeps rendering behind the pause menu).
+- **Scene match vs Run 103a:** idle 4,305 d/f in both; p50 49.9 vs 50.0, gpu 47.9 vs 48.6. Combat p50 66.7 / gpu 62.7 at 15:25:23 (103a: 66.5 / 62.3). Comparable.
+- **Measurement (`toohuman_017.log`, verbatim, level/thread prefix trimmed; `[port-perf]` cut after `pres=`):**
+  ```text
+  --- 0.1b Bridge Idle ---
+  [15:24:45.565] [port-perf] frames=42 p50=49.9ms p90=50.5ms p99=50.6ms max=67.1ms gpu=47.9ms(span=47.9ms #42) cp_idle=6ms draws=180810(4305/f) ... pm4=48.2ms (prim=1.6 tex=3.1 rt=0.7 pipe=0.6 bind=3.8 draw=0.4 res=0.3) def_exec=4.5ms submit=0.1ms pres=6.8ms
+  [15:24:45.590] [port-perf-present] win=2032ms refresh=42 mode[ui=42 guest=0 none=0] refr_impl=6.7ms | paint_ui=21(48.3ms) paint_guest=0(0.0ms) paint_max=98.2ms | await=0.0 acq=0.0 submit=0.0 qpres=0.1 | req_lat=66.6ms(#21)
+  [15:24:46.987] [port-perf-paint] win=2025ms n=21 total=96.4ms cpu=6.6ms max=98.4ms | reset=0.0 acq_blk=0.0 consume=0.0 guest=96.0 (refwait=0.0#0 imgwait=89.6#21) upd=0.0 ui=0.1 tail=0.1 unacct=0.2
+  --- 0.1c Bridge Combat ---
+  [15:25:23.973] [port-perf] frames=32 p50=66.7ms p90=67.2ms p99=67.4ms max=67.8ms gpu=62.7ms(span=62.7ms #32) cp_idle=8ms draws=155279(4852/f) ... pm4=62.9ms (prim=3.0 tex=4.0 rt=0.9 pipe=0.8 bind=6.0 draw=0.5 res=0.4) def_exec=6.7ms submit=0.1ms pres=10.2ms
+  [15:25:24.049] [port-perf-present] win=2019ms refresh=32 mode[ui=32 guest=0 none=0] refr_impl=10.1ms | paint_ui=16(63.1ms) paint_guest=0(0.0ms) paint_max=130.2ms | await=0.0 acq=0.0 submit=0.0 qpres=0.1 | req_lat=84.4ms(#16)
+  [15:25:25.656] [port-perf-paint] win=2091ms n=17 total=123.0ms cpu=6.6ms max=128.4ms | reset=0.0 acq_blk=0.0 consume=0.0 guest=122.5 (refwait=0.0#0 imgwait=116.2#17) upd=0.0 ui=0.1 tail=0.1 unacct=0.2
+  ```
+- **Result (per paint, ranges over all windows of the segment):**
+
+  | Segment | paints/2 s | total | cpu | imgwait (count = paints) | rest of `guest` | other segments |
+  | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+  | Menus (smoke check) | 119–121 | 16.8 | 5.4–6.1 | 0.0 (#= n) | 5.1–5.8 | `acq_blk` 10.6–11.4 (vsync) |
+  | 0.1b bridge idle | 21–22 | 94.3–97.5 | 6.2–6.7 | 87.7–90.7 | ~6.3 | all ≤ 0.2 |
+  | 0.1c bridge combat | 16–54 | 38.2–126.0 | 6.1–6.8 | 23.3–118.8 | ~6.5 | `acq_blk` 0–9.9 in the faster windows |
+  | Pause menu over 3D | 20 | 100.0–102.9 | 6.7–7.0 | 92.9–95.9 | ~6.5 | all ≤ 0.3 |
+
+  - Cross-check passed: idle per-paint from T-002 = 48.3 × 42 / 21 = 96.6 ms; T-003 `total` = 96.4 ms. `unacct` 0.2–0.3 ms, so the segments cover the call.
+  - `refwait` never fires (`#0`). `imgwait` fires exactly once per paint in every segment, menus included.
+- **Verdict:**
+  1. **Confirmed (counter):** in 3D, ~93% of each paint is the UI thread waiting for GPU completion inside one of the two image-replace waits (`imgwait`), on every paint. UI-thread CPU is only ~6.5 ms per paint. This locates H-PR1. Decision table row 1 applies: "blocked on GPU completion, remove or defer that wait."
+  2. **Hypothesis H-PR1a (code reading, not yet measured):** the wait is the swapchain-pipeline branch (`vulkan_presenter.cpp` ~1959), not the intermediate-image one. `GuestOutputPaintPipeline::swapchain_format` (`include/rex/ui/vulkan/presenter.h:310`, default `VK_FORMAT_UNDEFINED`) is never assigned anywhere in the SDK (upstream `main` has the same code). So after the first paint, `swapchain_pipeline != VK_NULL_HANDLE && swapchain_format != swapchain_render_pass_format` is always true: every paint waits for the previous paint's submission (queued behind the latest guest frame on the same graphics queue), destroys the final-effect pipeline, and recreates it. That also plausibly explains the ~6 ms of `guest` CPU per paint (pipeline creation) in menus.
+  3. **Measurement to prove/disprove H-PR1a:** T-004, a one-line performance fix (assign `swapchain_effect_pipeline.swapchain_format = paint_context_.swapchain_render_pass_format;` after a successful `CreateGuestOutputPaintPipeline`). Expected if true: `imgwait` count → 0, `total` per paint → ~16.7–33 ms in 3D, presents/s ≈ guest refreshes/s (~20 in idle), `guest` CPU drops from ~6 ms to < 1 ms. Visually invariant (the same pipeline is rebuilt each time today). Its own run.
+  4. Not covered: 0.1a cutscene (skipped). Temperature peaked at 82.8 °C for one window in combat (15:25:42), otherwise 69–78 °C.
+  5. **User observation:** no visual notes given for this run.
 
 ---
 

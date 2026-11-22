@@ -5,7 +5,7 @@
 |---|---|
 | M0 measurement foundation (histogram, spike log, GPU validation, per-pass timing, system sampler) | ✅ Done (Run 102 build `M0-telemetry-v2`) |
 | M1 attribution | ✅ Done, re-audited 2026-11-09 |
-| Run 103 instrumentation | 🟡 (a) CP split + presenter timers done (Run 103a, `run-103`); (e) answered; (a) part 3 paint-path timers (T-003), (b), (c), (d) next |
+| Run 103 instrumentation | 🟡 (a) done: CP split + presenter timers (Run 103a, `run-103`), paint-path timers located H-PR1 (Run 103a-3, `run-103a3`); (e) answered; T-004 paint-wait fix, then (b), (c), (d) next |
 | 104 CP cost reduction (only if CP busy >30 ms) | Pending 103 |
 | 105 `xfer` reduction | Pending 103 |
 | 106 render-pass splits (coalescing A/B, then top forced-end call site) | Pending 103 |
@@ -29,3 +29,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | — | `scripts/android/thor_log.py` log digest | project `e388d81` |
 | Run 103a | Deployed + benchmark (`toohuman_016.log`) | `run-103` (both repos) |
 | T-003 | `[port-perf-paint]` paint-path segment timers | SDK `1a25f8d` |
+| Run 103a-3 | Deployed + benchmark (`toohuman_017.log`), H-PR1 located in `imgwait` | `run-103a3` (both repos) |
