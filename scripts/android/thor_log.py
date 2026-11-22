@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Pull a Thor run log and summarize it without reading the raw ~2.5 MB file.
+
+Usage (from the project root):
+  python3 scripts/android/thor_log.py pull [NNN] [--expect-tag TAG]   # adb pull (latest by default) + digest
+  python3 scripts/android/thor_log.py list                            # logs on the device
+  python3 scripts/android/thor_log.py digest LOG [--min-draws N] [--expect-tag TAG] [--all] [--from T] [--to T]
+  python3 scripts/android/thor_log.py window LOG HH:MM:SS             # every perf line of the nearest window
+  python3 scripts/android/thor_log.py grep LOG TAG [--from T] [--to T] [--limit N]
+
+Pulled logs go to port/out/thor-logs/ (gitignored). Next to each log the script
+writes NAME.summary.log holding only the [port-build], [port-perf*], [port-spike]
+and [port-discovery] lines, with the date, level and thread prefix removed.
+The digest printed to stdout is meant to be small enough to paste into context.
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+LOCAL_DIR = os.path.join(ROOT, "port", "out", "thor-logs")
+DEVICE_DIR = "/sdcard/toohuman/user/logs"
+
+KEEP_RE = re.compile(r"\[port-(build|perf[a-z0-9-]*|spike|discovery)\]")
+LINE_RE = re.compile(r"^\[\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d\.\d{3})\][^\[]*(?:\[[^\]]*\]\s*)*?(\[port-[a-z0-9-]+\])\s?(.*)$")
+# draws/f band edges for grouping windows into scene segments
+# (menus <100, light 100-999, cutscene 1000-2999, bridge 3000-5999, attract 6000+).
+BANDS = (100, 1000, 3000, 6000)
+
+
+def rel(path):
+    r = os.path.relpath(path, ROOT)
+    return path if r.startswith("..") else r
+
+
+def secs(t):
+    h, m, s = t.split(":")
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def parse(path):
+    """Yield (time_str, tag, body) for kept lines."""
+    with open(path, "r", errors="replace") as f:
+        for raw in f:
+            if not KEEP_RE.search(raw):
+                continue
+            m = LINE_RE.match(raw.rstrip("\n"))
+            if not m:
+                continue
+            yield m.group(1), m.group(2)[1:-1], m.group(3)
+
+
+def kv(body, key, unit=""):
+    m = re.search(r"(?:^|[\s\[(|])" + re.escape(key) + r"=([-\d.]+)" + re.escape(unit), body)
+    return float(m.group(1)) if m else None
+
+
+def fmt(v, w=5, d=1):
+    return ("{:>" + str(w) + "." + str(d) + "f}").format(v) if v is not None else " " * (w - 1) + "-"
+
+
+def write_summary(path, rows):
+    out = re.sub(r"\.log$", "", path) + ".summary.log"
+    with open(out, "w") as f:
+        for t, tag, body in rows:
+            f.write("{} [{}] {}\n".format(t, tag, body))
+    return out
+
+
+def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, t_to=None):
+    rows = list(parse(path))
+    summary = write_summary(path, rows)
+    size = os.path.getsize(path)
+    print("log: {} ({:.1f} MB)  summary: {} ({} lines)".format(
+        rel(path), size / 1e6, rel(summary), len(rows)))
+
+    builds = [(t, b) for t, tag, b in rows if tag == "port-build"]
+    print("\n== build")
+    for t, b in builds:
+        print("  {} {}".format(t, b))
+    if not builds:
+        print("  !! no [port-build] line: wrong binary or log truncated")
+    if expect_tag:
+        ok = any("build_tag={}".format(expect_tag) in b for _, b in builds)
+        print("  expect build_tag={}: {}".format(expect_tag, "OK" if ok else "!! MISMATCH"))
+
+    counts = {}
+    for _, tag, _ in rows:
+        counts[tag] = counts.get(tag, 0) + 1
+    print("\n== tag counts")
+    print("  " + "  ".join("{}={}".format(k, counts[k]) for k in sorted(counts)))
+
+    disc = set()
+    for _, tag, b in rows:
+        if tag == "port-discovery":
+            m = re.search(r"0x[0-9A-Fa-f]{8}", b)
+            if m:
+                disc.add(m.group(0).upper())
+    print("\n== discovery: {} unique addresses".format(len(disc)))
+
+    spikes = []
+    for t, tag, b in rows:
+        if tag == "port-spike":
+            dt = kv(b, "dt", "ms")
+            if dt is not None:
+                spikes.append((dt, t, b))
+    print("\n== spikes: {} total, {} >100ms, {} >200ms; top 8:".format(
+        len(spikes), sum(1 for s in spikes if s[0] > 100), sum(1 for s in spikes if s[0] > 200)))
+    for dt, t, b in sorted(spikes, reverse=True)[:8]:
+        print("  {} {}".format(t, b))
+
+    # One row per [port-perf] window; attach the cp/present/sys lines that follow it.
+    windows = []
+    cur = None
+    for t, tag, b in rows:
+        if tag == "port-perf":
+            cur = {"t": t, "perf": b}
+            windows.append(cur)
+        elif cur is not None and tag in ("port-perf-cp", "port-perf-present", "port-perf-sys",
+                                         "port-perf-hist"):
+            cur.setdefault(tag, b)
+    recs = []
+    for w in windows:
+        p = w["perf"]
+        m = re.search(r"draws=\d+\((\d+)/f\)", p)
+        dpf = int(m.group(1)) if m else 0
+        if dpf < min_draws:
+            continue
+        if (t_from and secs(w["t"]) < secs(t_from)) or (t_to and secs(w["t"]) > secs(t_to)):
+            continue
+        cp = w.get("port-perf-cp", "")
+        pr = w.get("port-perf-present", "")
+        mm = re.search(r"mode\[ui=(\d+) guest=(\d+)", pr)
+        temp = re.search(r"temp=([\d.]+)C", w.get("port-perf-sys", ""))
+        low = re.search(r"1%_low=[\d.]+fps\(([\d.]+)ms\)", w.get("port-perf-hist", ""))
+        recs.append({
+            "t": w["t"], "frm": int(kv(p, "frames") or 0), "dpf": dpf,
+            "p50": kv(p, "p50", "ms"), "p90": kv(p, "p90", "ms"), "max": kv(p, "max", "ms"),
+            "gpu": kv(p, "gpu", "ms"), "pm4": kv(p, "pm4", "ms"), "busy": kv(cp, "busy", "ms"),
+            "wait": kv(cp, "waits", "ms"), "pres": kv(p, "pres", "ms"),
+            "mode": "{}/{}".format(mm.group(1), mm.group(2)) if mm else "-",
+            "temp": float(temp.group(1)) if temp else None,
+            "low": float(low.group(1)) if low else None,
+        })
+
+    hdr = "frm  p50   p90   max   gpu    d/f   pm4  busy  wait  pres  mode(ui/g)  temp  1%low"
+
+    def row(r):
+        return "{:>4} {} {} {} {} {:>6} {} {} {} {} {:>10} {} {}".format(
+            r["frm"], fmt(r["p50"]), fmt(r["p90"]), fmt(r["max"]), fmt(r["gpu"]), r["dpf"],
+            fmt(r["pm4"]), fmt(r["busy"]), fmt(r["wait"]), fmt(r["pres"]), r["mode"],
+            fmt(r["temp"]), fmt(r["low"], 6))
+
+    filt = ", draws/f >= {}".format(min_draws) if min_draws else ""
+    if t_from or t_to:
+        filt += ", {}..{}".format(t_from or "start", t_to or "end")
+    if show_all:
+        print("\n== windows ({} shown{})".format(len(recs), filt))
+        print("  time         " + hdr)
+        for r in recs:
+            print("  {} {}".format(r["t"], row(r)))
+    else:
+        # Consecutive windows in the same draws/f band form one segment (scene fingerprint).
+        def band(d):
+            return sum(d >= b for b in BANDS)
+
+        segs = []
+        for r in recs:
+            if segs and band(segs[-1][-1]["dpf"]) == band(r["dpf"]):
+                segs[-1].append(r)
+            else:
+                segs.append([r])
+
+        def med(vals):
+            vals = sorted(v for v in vals if v is not None)
+            return vals[len(vals) // 2] if vals else None
+
+        print("\n== segments ({} windows -> {} segments{}; medians, max=max, temp=max)".format(
+            len(recs), len(segs), filt))
+        print("  from         to           #w   " + hdr)
+        for s in segs:
+            agg = {"frm": sum(r["frm"] for r in s), "mode": s[-1]["mode"],
+                   "max": max((r["max"] for r in s if r["max"] is not None), default=None),
+                   "temp": max((r["temp"] for r in s if r["temp"] is not None), default=None),
+                   "dpf": int(med([r["dpf"] for r in s]))}
+            for k in ("p50", "p90", "gpu", "pm4", "busy", "wait", "pres", "low"):
+                agg[k] = med([r[k] for r in s])
+            print("  {} {} {:>3}  {}".format(s[0]["t"], s[-1]["t"], len(s), row(agg)))
+    print("\nNext: window LOG HH:MM:SS for full lines of one window; grep LOG TAG --from/--to;"
+          " digest --all for every window.")
+
+
+def cmd_window(path, at):
+    rows = list(parse(path))
+    perf_times = [secs(t) for t, tag, _ in rows if tag == "port-perf"]
+    if not perf_times:
+        sys.exit("no [port-perf] lines")
+    target = secs(at)
+    i = min(range(len(perf_times)), key=lambda k: abs(perf_times[k] - target))
+    start = perf_times[i] - 0.1
+    end = perf_times[i + 1] - 0.1 if i + 1 < len(perf_times) else start + 2.5
+    for t, tag, b in rows:
+        s = secs(t)
+        if start <= s < end and tag.startswith("port-perf"):
+            print("{} [{}] {}".format(t, tag, b))
+
+
+def cmd_grep(path, tag, t_from=None, t_to=None, limit=40):
+    n = 0
+    total = 0
+    for t, tg, b in parse(path):
+        if tg != tag:
+            continue
+        s = secs(t)
+        if t_from and s < secs(t_from):
+            continue
+        if t_to and s > secs(t_to):
+            continue
+        total += 1
+        if n < limit:
+            print("{} [{}] {}".format(t, tg, b))
+            n += 1
+    if total > n:
+        print("... {} more (raise --limit or narrow --from/--to)".format(total - n))
+
+
+def adb(*args):
+    return subprocess.run(["adb"] + list(args), check=True, capture_output=True, text=True).stdout
+
+
+def device_logs():
+    names = re.findall(r"toohuman_(\d+)\.log", adb("shell", "ls", DEVICE_DIR))
+    return sorted(set(names), key=int)
+
+
+def cmd_list():
+    out = adb("shell", "ls", "-l", DEVICE_DIR)
+    print(out.rstrip())
+
+
+def cmd_pull(num=None, expect_tag=None, min_draws=0):
+    if num is None:
+        logs = device_logs()
+        if not logs:
+            sys.exit("no toohuman_NNN.log in " + DEVICE_DIR)
+        num = logs[-1]
+    name = "toohuman_{}.log".format(num)
+    os.makedirs(LOCAL_DIR, exist_ok=True)
+    local = os.path.join(LOCAL_DIR, name)
+    adb("pull", "{}/{}".format(DEVICE_DIR, name), local)
+    cmd_digest(local, min_draws, expect_tag)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("pull")
+    p.add_argument("num", nargs="?")
+    p.add_argument("--expect-tag")
+    p.add_argument("--min-draws", type=int, default=0)
+    sub.add_parser("list")
+    d = sub.add_parser("digest")
+    d.add_argument("log")
+    d.add_argument("--expect-tag")
+    d.add_argument("--min-draws", type=int, default=0)
+    d.add_argument("--all", action="store_true", help="one row per window instead of segments")
+    d.add_argument("--from", dest="t_from")
+    d.add_argument("--to", dest="t_to")
+    w = sub.add_parser("window")
+    w.add_argument("log")
+    w.add_argument("at")
+    g = sub.add_parser("grep")
+    g.add_argument("log")
+    g.add_argument("tag")
+    g.add_argument("--from", dest="t_from")
+    g.add_argument("--to", dest="t_to")
+    g.add_argument("--limit", type=int, default=40)
+    a = ap.parse_args()
+    try:
+        if a.cmd == "pull":
+            cmd_pull(a.num, a.expect_tag, a.min_draws)
+        elif a.cmd == "list":
+            cmd_list()
+        elif a.cmd == "digest":
+            cmd_digest(os.path.abspath(a.log), a.min_draws, a.expect_tag, a.all, a.t_from, a.t_to)
+        elif a.cmd == "window":
+            cmd_window(a.log, a.at)
+        elif a.cmd == "grep":
+            cmd_grep(a.log, a.tag.strip("[]"), a.t_from, a.t_to, a.limit)
+    except subprocess.CalledProcessError as e:
+        sys.exit("adb failed: {}".format((e.stderr or "").strip() or e))
+
+
+if __name__ == "__main__":
+    main()

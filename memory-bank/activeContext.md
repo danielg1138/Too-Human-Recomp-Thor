@@ -43,4 +43,5 @@ _Plan session 1 (2026-11-22). Delete each item once a RUN_LOG entry or card cove
 - **Workflow lesson (seen 3x):** Qwen goes off-script when it has to decide (invented cards, tags, RUN_LOG edits). Scripts in scripts/cline/ work. For code cards, send Qwen a direct message with explicit line ranges; T-001 worked that way.
 - **Done:** T-002 presenter/paint-thread timers ([port-perf-present]) committed 2026-11-22 after review fixes (restored `<cctype>`, indent). Built, not deployed.
 - **Workflow lesson:** Qwen turned "add X after Y" into "replace Y with X" (T-002 P6). In cards, say explicitly "keep line Y; insert X on the next line".
-- **Next:** a log-summary script (adb pull + grep `[port-build]`/`[port-perf*]`/`[port-spike]`/`[port-discovery]`), then deploy Run 103a to the Thor (first use of the Gradle install step).
+- **Done:** `scripts/android/thor_log.py` (pull/digest/window/grep), documented in `.clinerules/20-build-deploy.md`. Parsing reproduces the Run 102 quoted lines; adb pull not yet tested with the device.
+- **Next:** deploy Run 103a to the Thor (first use of the Gradle install step), then `thor_log.py pull --expect-tag R103-instr`.

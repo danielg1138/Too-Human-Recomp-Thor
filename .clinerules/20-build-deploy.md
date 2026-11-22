@@ -24,7 +24,15 @@ adb shell am force-stop com.toohuman.recomp
 adb shell "am start -n com.toohuman.recomp/org.libsdl.app.SDLActivity --es args '--game_data_root=/sdcard/toohuman/extracted --user_data_root=/sdcard/toohuman/user'"
 ```
 - Only relink `libmain.so` if `port/src/*.cpp` changed: `bash scripts/android/link_libmain.sh` (it needs `hooks.cpp.o` recompiled first in `port/out/build/android-arm64-release`; get the exact compile line with `ninja -C port/out/build/android-arm64-release -t commands CMakeFiles/toohuman.dir/src/hooks.cpp.o | tail -n 1`). Then copy `libmain.so` to jniLibs.
-- Android run logs (verified 2026-11-21): `/sdcard/toohuman/user/logs/toohuman_NNN.log` (pull with `adb pull /sdcard/toohuman/user/logs/toohuman_NNN.log /tmp/`).
+- Android run logs (verified 2026-11-21): `/sdcard/toohuman/user/logs/toohuman_NNN.log`.
+- **Reading Thor logs: never read the raw ~2.5 MB log into context.** Use `scripts/android/thor_log.py` (parsing tested 2026-11-22 against the Run 102 log; the adb pull itself is not yet tested with the device):
+  ```bash
+  python3 scripts/android/thor_log.py pull --expect-tag R103-instr     # latest log -> port/out/thor-logs/, prints ~4 KB digest
+  python3 scripts/android/thor_log.py digest LOG --all --from 00:38:05 --to 00:39:12   # one row per window in a range
+  python3 scripts/android/thor_log.py window LOG 00:38:10              # every [port-perf*] line of one window (quote these in RUN_LOG)
+  python3 scripts/android/thor_log.py grep LOG port-spike --from T --to T --limit 20
+  ```
+  The digest shows the build tag check, tag counts, unique discovery addresses, top spikes, and segments (consecutive windows in one draws/f band). Bridge idle (~4,300 d/f) and combat (~4,600 d/f) share a band, so split them with `--all --from/--to`. Next to each log it writes `NAME.summary.log` (only kept tags, prefix removed). Don't run it on files under `~/Snapshots/`; copy them first.
 - Android runtime config on device: `/sdcard/toohuman/user/toohuman.toml` (reference copy in `port/android/toohuman_thor.toml`).
 - Smoke check: the new log must show a `[port-build]` line from the new build and the expected new `[port-…]` markers. If it doesn't, the wrong .so is running.
 
