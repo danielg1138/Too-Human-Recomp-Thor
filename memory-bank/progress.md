@@ -28,3 +28,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-002 | `[port-perf-present]` presenter timers (review fixes applied) | SDK `71c4306` |
 | — | `scripts/android/thor_log.py` log digest | project `e388d81` |
 | Run 103a | Deployed + benchmark (`toohuman_016.log`) | `run-103` (both repos) |
+| T-003 | `[port-perf-paint]` paint-path segment timers | SDK `1a25f8d` |

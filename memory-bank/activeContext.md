@@ -21,7 +21,7 @@ Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a m
 
 ## Next step
 1. **User visual check of H-PR1: done.** It wavered between ~10 and ~20 FPS, ~10 more often (recorded in RUN_LOG Run 103a).
-2. **T-003 (Run 103(a) part 3, instrumentation only), card written: `tasks/active/T-003-paint-path-timers.md`, awaiting user OK.** Finer timers inside `VulkanPresenter::PaintAndPresentImpl` (`src/ui/vulkan/vulkan_presenter.cpp`) to locate the ~100 ms per paint: guest-output mailbox/consume, any fence or semaphore waits, UI drawers, command recording.
+2. **T-003 (Run 103(a) part 3, instrumentation only), done (SDK `1a25f8d`, `tasks/done/T-003-paint-path-timers.md`), built, not deployed. Next: deploy and run it as Run 103(a) part 3 with build tag `R103-paint`.** Finer timers inside `VulkanPresenter::PaintAndPresentImpl` (`src/ui/vulkan/vulkan_presenter.cpp`) to locate the ~100 ms per paint: guest-output mailbox/consume, any fence or semaphore waits, UI drawers, command recording.
 3. Persisted `VkPipelineCache` (boot/first-use stutter) deferred to Run 107 as its own run; needs a pipeline-creation counter first (Rule 2).
 4. Then the rest of Run 103: (b) forced render-pass ends by call site, (c) upload counters, (d) `xfer` breakdown. (e) is done: discovery lines are deduplicated per address (61 unique in `toohuman_016.log`).
 

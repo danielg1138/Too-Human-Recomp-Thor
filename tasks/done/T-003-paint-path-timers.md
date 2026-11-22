@@ -214,7 +214,7 @@ struct PortPaintScope {
   }
 };
 ```
-(18 `{}` placeholders, 18 arguments. Do not change the count.)
+(17 `{}` placeholders, 17 arguments. Do not change the count.)
 
 V0. In the include block (lines 12-21): directly **after** `#include <cstring>` add `#include <ctime>`.
 
@@ -253,7 +253,13 @@ Success = no `error:` lines; steps 2 and 3 print ≥ 1; step 4 lists only `src/u
 | `cpu` ≪ `total` and the time is spread over segments with no single wait | UI thread descheduled (CP thread spinning on `sched_yield`) | Thread priority/affinity experiment |
 | Sum ≈ T-002 per-paint, but one plain Vulkan call segment (`tail`, `acq_blk`) large | Driver blocks inside that call | Split that segment further |
 
-## Act report
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+## Act report (2026-11-22, Claude Code, no Cline split)
+- Files changed: `src/ui/vulkan/vulkan_presenter.cpp` (+131/-6), `src/graphics/command_processor.cpp` (build tag only).
+- Build: `Linking ... librexruntime.so` and `librexgpu-xenos.so`, no `error:` lines. `grep -ac port-perf-paint librexruntime.so` = 1, `grep -ac R103-paint librexgpu-xenos.so` = 1. `diff --stat` lists only the two files.
+- Anything unexpected: the card's placeholder count said 18; the line has 17 placeholders and 17 arguments (checked by counting). Card text corrected.
+
+## Review (2026-11-22, Claude Code)
+- V0-V8 and G1 all present, in the placements the card names. The consume marks are inside the PaintAndPresentImpl block (~1756), not CaptureGuestOutput. The guest mark sits right after the close of the `if (guest_output_image)` block.
+- Hard constraints: no `include/` changes, all new state file-static in the `.cpp`, no generated code touched.
+- Early returns: the segments marked so far are kept, the rest falls into `unacct`; `total`/`cpu` are always counted (RAII scope).
+- SDK commit `1a25f8d`. Not deployed yet.

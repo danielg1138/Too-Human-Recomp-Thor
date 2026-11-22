@@ -1134,7 +1134,7 @@ index 9ac8d15..1d370b1 100644
        return result;
      }
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..49bf77e 100644
+index a744375..d6aa6df 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,18 @@
@@ -1484,7 +1484,7 @@ index a744375..49bf77e 100644
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103-instr date={} time={}", __DATE__, __TIME__);
++  REXGPU_INFO("[port-build] build_tag=R103-paint date={} time={}", __DATE__, __TIME__);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
    // VdGetCurrentDisplayGamma.
@@ -8456,10 +8456,10 @@ index b94fe9e..0c40a4e 100644
  
    rex::InitLogging(log_config);
 diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
-index 23645ef..c26bdd6 100644
+index 23645ef..4447405 100644
 --- a/src/ui/vulkan/vulkan_presenter.cpp
 +++ b/src/ui/vulkan/vulkan_presenter.cpp
-@@ -12,6 +12,7 @@
+@@ -12,9 +12,11 @@
  #include <algorithm>
  #include <atomic>
  #include <cstddef>
@@ -8467,7 +8467,11 @@ index 23645ef..c26bdd6 100644
  #include <cstdint>
  #include <cmath>
  #include <cstring>
-@@ -58,6 +59,17 @@ REXCVAR_DEFINE_BOOL(vulkan_allow_present_mode_mailbox, true, "UI/Vulkan",
++#include <ctime>
+ #include <memory>
+ #include <utility>
+ #include <vector>
+@@ -58,6 +60,118 @@ REXCVAR_DEFINE_BOOL(vulkan_allow_present_mode_mailbox, true, "UI/Vulkan",
  REXCVAR_DEFINE_BOOL(vulkan_allow_present_mode_fifo_relaxed, true, "UI/Vulkan",
                      "Allow FIFO relaxed present mode");
  
@@ -8482,10 +8486,118 @@ index 23645ef..c26bdd6 100644
 +                      .count());
 +}
 +
++// Run 103(a) part 3 (T-003): paint-path segment timers, file-static only.
++enum PortPaintSeg : int {
++  kPortSegReset,    // vkResetCommandPool + vkBeginCommandBuffer
++  kPortSegAcquire,  // vkAcquireNextImageKHR + render pass setup
++  kPortSegConsume,  // ConsumeGuestOutput (config + consumer mutexes)
++  kPortSegGuest,    // guest output descriptors/effects recording (contains the two waits below)
++  kPortSegUpdate,   // completed-submission update, ref release, begin pass/clear
++  kPortSegUi,       // ExecuteUIDrawersFromUIThread + vkCmdEndRenderPass
++  kPortSegTail,     // vkEndCommandBuffer(s), fence acquisition, vkQueueSubmit
++  kPortSegMainCount,
++  kPortSegRefWait = kPortSegMainCount,  // nested in kPortSegGuest
++  kPortSegImgWait,                      // nested in kPortSegGuest
++  kPortSegCount
++};
++static std::atomic<uint64_t> g_port_paint_seg_ns[kPortSegCount] = {};
++static std::atomic<uint64_t> g_port_paint_refwait_n{0};
++static std::atomic<uint64_t> g_port_paint_imgwait_n{0};
++static std::atomic<uint64_t> g_port_paint_n{0};
++static std::atomic<uint64_t> g_port_paint_total_ns{0};
++static std::atomic<uint64_t> g_port_paint_cpu_ns{0};
++static std::atomic<uint64_t> g_port_paint_max_ns{0};
++static std::atomic<uint64_t> g_port_paint_last_log_ns{0};
++
++static inline uint64_t PortThreadCpuNs() {
++#if defined(_WIN32)
++  return 0;
++#else
++  timespec ts;
++  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) {
++    return 0;
++  }
++  return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
++#endif
++}
++
++static inline void PortPaintMark(PortPaintSeg seg, uint64_t& t) {
++  uint64_t now = PortPresNowNs();
++  g_port_paint_seg_ns[seg].fetch_add(now - t, std::memory_order_relaxed);
++  t = now;
++}
++
++static inline void PortPaintNested(PortPaintSeg seg, uint64_t start,
++                                   std::atomic<uint64_t>& count) {
++  g_port_paint_seg_ns[seg].fetch_add(PortPresNowNs() - start, std::memory_order_relaxed);
++  count.fetch_add(1, std::memory_order_relaxed);
++}
++
++// Times the whole PaintAndPresentImpl call (all return paths) and prints
++// [port-perf-paint] about every 2 s from whichever thread paints.
++struct PortPaintScope {
++  uint64_t wall0 = PortPresNowNs();
++  uint64_t cpu0 = PortThreadCpuNs();
++  ~PortPaintScope() {
++    uint64_t now = PortPresNowNs();
++    uint64_t wall = now - wall0;
++    g_port_paint_n.fetch_add(1, std::memory_order_relaxed);
++    g_port_paint_total_ns.fetch_add(wall, std::memory_order_relaxed);
++    g_port_paint_cpu_ns.fetch_add(PortThreadCpuNs() - cpu0, std::memory_order_relaxed);
++    uint64_t prev_max = g_port_paint_max_ns.load(std::memory_order_relaxed);
++    while (wall > prev_max && !g_port_paint_max_ns.compare_exchange_weak(
++                                  prev_max, wall, std::memory_order_relaxed)) {
++    }
++    uint64_t last = g_port_paint_last_log_ns.load(std::memory_order_relaxed);
++    if (!last) {
++      g_port_paint_last_log_ns.compare_exchange_strong(last, now, std::memory_order_relaxed);
++      return;
++    }
++    if (now - last < 2000000000ull ||
++        !g_port_paint_last_log_ns.compare_exchange_strong(last, now, std::memory_order_relaxed)) {
++      return;
++    }
++    uint64_t n = g_port_paint_n.exchange(0);
++    float f = n ? float(n) : 1.0f;
++    auto per_paint = [f](std::atomic<uint64_t>& a) {
++      return float(a.exchange(0)) / 1000000.0f / f;
++    };
++    float total_ms = per_paint(g_port_paint_total_ns);
++    float cpu_ms = per_paint(g_port_paint_cpu_ns);
++    float max_ms = float(g_port_paint_max_ns.exchange(0)) / 1000000.0f;
++    float seg_ms[kPortSegCount];
++    float main_sum_ms = 0.0f;
++    for (int i = 0; i < kPortSegCount; ++i) {
++      seg_ms[i] = per_paint(g_port_paint_seg_ns[i]);
++      if (i < kPortSegMainCount) {
++        main_sum_ms += seg_ms[i];
++      }
++    }
++    uint64_t refwait_n = g_port_paint_refwait_n.exchange(0);
++    uint64_t imgwait_n = g_port_paint_imgwait_n.exchange(0);
++    REXLOG_INFO(
++        "[port-perf-paint] win={:.0f}ms n={} total={:.1f}ms cpu={:.1f}ms max={:.1f}ms | "
++        "reset={:.1f} acq_blk={:.1f} consume={:.1f} guest={:.1f} (refwait={:.1f}#{} "
++        "imgwait={:.1f}#{}) upd={:.1f} ui={:.1f} tail={:.1f} unacct={:.1f}",
++        float(now - last) / 1000000.0f, n, total_ms, cpu_ms, max_ms, seg_ms[kPortSegReset],
++        seg_ms[kPortSegAcquire], seg_ms[kPortSegConsume], seg_ms[kPortSegGuest],
++        seg_ms[kPortSegRefWait], refwait_n, seg_ms[kPortSegImgWait], imgwait_n,
++        seg_ms[kPortSegUpdate], seg_ms[kPortSegUi], seg_ms[kPortSegTail],
++        total_ms - main_sum_ms);
++  }
++};
++
  namespace rex {
  namespace ui {
  namespace vulkan {
-@@ -1535,8 +1547,10 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -1529,15 +1643,19 @@ bool VulkanPresenter::GuestOutputImage::Initialize() {
+ }
+ 
+ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_drawers) {
++  PortPaintScope port_paint_scope;
+   // Begin the submission in place of the one not currently potentially used on
+   // the GPU.
+   uint64_t current_paint_submission_index =
        paint_context_.submission_tracker.GetCurrentSubmission();
    uint64_t paint_submission_count = uint64_t(paint_context_.submissions.size());
    if (current_paint_submission_index >= paint_submission_count) {
@@ -8494,9 +8606,15 @@ index 23645ef..c26bdd6 100644
                                                                  paint_submission_count);
 +    g_port_pres_await_ns.fetch_add(PortPresNowNs() - port_await_start, std::memory_order_relaxed);
    }
++  uint64_t port_t = PortPresNowNs();
    const PaintContext::Submission& paint_submission =
        *paint_context_.submissions[current_paint_submission_index % paint_submission_count];
-@@ -1569,9 +1583,11 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+ 
+@@ -1566,12 +1684,15 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+   }
+   // vkResetCommandPool resets from both initial and recording states, still
+   // safe to return early from this function in case of an error.
++  PortPaintMark(kPortSegReset, port_t);
  
    VkSemaphore acquire_semaphore = paint_submission.acquire_semaphore();
    uint32_t swapchain_image_index;
@@ -8508,7 +8626,90 @@ index 23645ef..c26bdd6 100644
    switch (acquire_result) {
      case VK_SUCCESS:
      case VK_SUBOPTIMAL_KHR:
-@@ -2195,11 +2211,14 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -1632,9 +1753,11 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+   GuestOutputPaintConfig guest_output_paint_config;
+   std::shared_ptr<GuestOutputImage> guest_output_image;
+   {
++    PortPaintMark(kPortSegAcquire, port_t);
+     uint32_t guest_output_mailbox_index;
+     std::unique_lock<std::mutex> guest_output_consumer_lock(ConsumeGuestOutput(
+         guest_output_mailbox_index, &guest_output_properties, &guest_output_paint_config));
++    PortPaintMark(kPortSegConsume, port_t);
+     if (guest_output_mailbox_index != UINT32_MAX) {
+       assert_true(guest_output_images_[guest_output_mailbox_index].ever_successfully_refreshed);
+       guest_output_image = guest_output_images_[guest_output_mailbox_index].image;
+@@ -1686,9 +1809,13 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+           }
+           // Await the completion of the usage of the old guest output image and
+           // its descriptors.
+-          paint_context_.submission_tracker.AwaitSubmissionCompletion(
+-              paint_context_.guest_output_image_paint_refs[guest_output_image_paint_ref_new_index]
+-                  .first);
++          {
++            uint64_t port_w = PortPresNowNs();
++            paint_context_.submission_tracker.AwaitSubmissionCompletion(
++                paint_context_.guest_output_image_paint_refs[guest_output_image_paint_ref_new_index]
++                    .first);
++            PortPaintNested(kPortSegRefWait, port_w, g_port_paint_refwait_n);
++          }
+         }
+         guest_output_image_paint_ref_index = guest_output_image_paint_ref_new_index;
+         // The actual submission index will be set if the image is actually
+@@ -1735,8 +1862,12 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+             // Need to replace immediately as a new image with the requested
+             // size is needed.
+             if (intermediate_image_ptr_ref) {
+-              paint_context_.submission_tracker.AwaitSubmissionCompletion(
+-                  paint_context_.guest_output_intermediate_image_last_submission);
++              {
++                uint64_t port_w = PortPresNowNs();
++                paint_context_.submission_tracker.AwaitSubmissionCompletion(
++                    paint_context_.guest_output_intermediate_image_last_submission);
++                PortPaintNested(kPortSegImgWait, port_w, g_port_paint_imgwait_n);
++              }
+               intermediate_image_ptr_ref.reset();
+               util::DestroyAndNullHandle(dfn.vkDestroyFramebuffer, device,
+                                          paint_context_.guest_output_intermediate_framebuffers[i]);
+@@ -1828,8 +1959,12 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+           if (swapchain_effect_pipeline.swapchain_pipeline != VK_NULL_HANDLE &&
+               swapchain_effect_pipeline.swapchain_format !=
+                   paint_context_.swapchain_render_pass_format) {
+-            paint_context_.submission_tracker.AwaitSubmissionCompletion(
+-                paint_context_.guest_output_image_paint_last_submission);
++            {
++              uint64_t port_w = PortPresNowNs();
++              paint_context_.submission_tracker.AwaitSubmissionCompletion(
++                  paint_context_.guest_output_image_paint_last_submission);
++              PortPaintNested(kPortSegImgWait, port_w, g_port_paint_imgwait_n);
++            }
+             util::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
+                                        swapchain_effect_pipeline.swapchain_pipeline);
+           }
+@@ -2106,6 +2241,7 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+     }
+   }
+ 
++  PortPaintMark(kPortSegGuest, port_t);
+   // Release main target guest output image references that aren't needed
+   // anymore (this is done after various potential guest-output-related main
+   // target submission tracker waits so the completed submission value is the
+@@ -2141,6 +2277,7 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+     swapchain_image_clear_needed = false;
+   }
+ 
++  PortPaintMark(kPortSegUpdate, port_t);
+   if (execute_ui_drawers) {
+     // Draw the UI.
+     VulkanUIDrawContext ui_draw_context(
+@@ -2152,6 +2289,7 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+   }
+ 
+   dfn.vkCmdEndRenderPass(draw_command_buffer);
++  PortPaintMark(kPortSegUi, port_t);
+ 
+   dfn.vkEndCommandBuffer(draw_command_buffer);
+ 
+@@ -2195,11 +2333,14 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
        ui_fence_acquisition = ui_submission_tracker_.AcquireFenceToAdvanceSubmission();
      }
      VkResult submit_result;
@@ -8523,7 +8724,15 @@ index 23645ef..c26bdd6 100644
        if (ui_fence_acquisition.fence() != VK_NULL_HANDLE && submit_result == VK_SUCCESS) {
          if (dfn.vkQueueSubmit(queue_acquisition.queue(), 0, nullptr,
                                ui_fence_acquisition.fence()) != VK_SUCCESS) {
-@@ -2236,11 +2255,13 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -2227,6 +2368,7 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+     }
+   }
+ 
++  PortPaintMark(kPortSegTail, port_t);
+   VkPresentInfoKHR present_info;
+   present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+   present_info.pNext = nullptr;
+@@ -2236,11 +2378,13 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
    present_info.pSwapchains = &paint_context_.swapchain;
    present_info.pImageIndices = &swapchain_image_index;
    present_info.pResults = nullptr;
@@ -8537,7 +8746,7 @@ index 23645ef..c26bdd6 100644
    }
    switch (present_result) {
      case VK_SUCCESS:
-@@ -2589,6 +2610,7 @@ VkPipeline VulkanPresenter::CreateGuestOutputPaintPipeline(GuestOutputPaintEffec
+@@ -2589,6 +2733,7 @@ VkPipeline VulkanPresenter::CreateGuestOutputPaintPipeline(GuestOutputPaintEffec
    VkPipelineInputAssemblyStateCreateInfo input_assembly_state = {};
    input_assembly_state.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
    input_assembly_state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
