@@ -5,7 +5,7 @@
 |---|---|
 | M0 measurement foundation (histogram, spike log, GPU validation, per-pass timing, system sampler) | ✅ Done (Run 102 build `M0-telemetry-v2`) |
 | M1 attribution | ✅ Done, re-audited 2026-11-09 |
-| Run 103 instrumentation | 🟡 (a) done: CP split + presenter timers (Run 103a, `run-103`), paint-path timers located H-PR1 (Run 103a-3, `run-103a3`); (e) answered; T-004 paint-wait fix, then (b), (c), (d) next |
+| Run 103 instrumentation | 🟡 (a) done: CP split + presenter timers (Run 103a, `run-103`), paint-path timers located H-PR1 (Run 103a-3, `run-103a3`); (e) answered; H-PR1 fixed by T-004 (Run 103p, `run-103p`); T-005 queue-lock timers (H-PR2), then (b), (c), (d) next |
 | 104 CP cost reduction (only if CP busy >30 ms) | Pending 103 |
 | 105 `xfer` reduction | Pending 103 |
 | 106 render-pass splits (coalescing A/B, then top forced-end call site) | Pending 103 |
@@ -31,3 +31,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-003 | `[port-perf-paint]` paint-path segment timers | SDK `1a25f8d` |
 | Run 103a-3 | Deployed + benchmark (`toohuman_017.log`), H-PR1 located in `imgwait` | `run-103a3` (both repos) |
 | T-004 | Keep swapchain paint pipeline (H-PR1a fix) + `pipe_wait#`/`pipe_new#` | SDK `7190b4a` |
+| Run 103p | Deployed + benchmark (`toohuman_018.log`), H-PR1a confirmed, H-PR2 found | `run-103p` (both repos) |

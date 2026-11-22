@@ -35,7 +35,7 @@ Every run strictly adheres to:
 | **102** | M0/M1 baseline (`M0-telemetry-v2`) | `toohuman_015_full.log`: `0.1a` cutscene (1,557–2,287 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,450–4,800 d/f), Attract #2 (~15,080 d/f) | `0.1a` 49.8–50.9 ms (gpu 46.8–56.8) · `0.1b` 49.8–50.1 ms (gpu 48.0–48.3) · `0.1c` 66.1–66.6 ms sustained (gpu 59.4–64.3) · Attract #2 99.7 ms (gpu 95.6) | GPU: main 2x RT `0x0C84000` 27.8 ms idle / 32–39 ms combat; fixed `xfer` ~7 ms + resolves ~5 ms in every scene. CP thread ≤40 ms (idle) / ≤50 ms (combat) excluding fence wait (co-bottleneck hypothesis). Combat spikes 184–400 ms co-occur with `io_reads` and window `prim=67 ms`/`bind=18 ms`; not with interp or pso_new. | **M1 done, re-audited 11-09** (see the Run 102 correction note and the plan's M1 re-audit). Next: Run 103 instrumentation. |
 | **103a** | Instrumentation only (`R103-instr`, SDK `71c4306`): `[port-perf-cp]` CP busy/wait split + `[port-perf-present]` presenter timers | `toohuman_016.log`: `0.1a` cutscene (~1,900 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,560–4,950 d/f) | `0.1a` 50.2 ms · `0.1b` 50.0 ms (gpu 48.6) · `0.1c` 66.5 ms (gpu 62.3); matches Run 102 | CP busy excl. waits: 16.5 / 27.5 / 37.4 ms. **Presents (UI thread): ~10/s in 3D vs ~20/s guest frames; each paint ~96–128 ms, none of it in await/acquire/submit/present** | **Measured:** H-C1 rejected for cutscene/idle (busy < 30 ms), holds for combat (busy ~37 ms). **New hypothesis H-PR1:** on-screen rate in 3D is half the guest rate; cause untimed inside `PaintAndPresentImpl`. |
 | **103a-3** | Instrumentation only (`R103-paint`, SDK `1a25f8d`): `[port-perf-paint]` segment timers inside `PaintAndPresentImpl` (T-003) | `toohuman_017.log`: `0.1a` cutscene (1,536–2,274 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,450–4,850 d/f) | `0.1a` 49.9–50.6 ms · `0.1b` 49.9 ms (gpu 47.9) · `0.1c` 50.3–66.7 ms (gpu 57–63); matches 103a | **Each paint waits on the GPU in `imgwait`: 87.7–90.7 of 94.3–97.5 ms (idle), 101–119 of 110–126 ms (combat), once per paint; UI-thread CPU only 6.2–6.8 ms** | **Measured:** H-PR1's ~96 ms per paint is a GPU-completion wait in an image-replace branch. **Hypothesis H-PR1a:** `swapchain_format` is never assigned, so the final-effect pipeline is destroyed and recreated every paint after waiting for the previous paint. Next: T-004 one-line fix (own run). |
-| **103p** | Performance, visually invariant (`R103p-paintfix`, SDK `7190b4a`, T-004): keep the swapchain paint pipeline between paints (H-PR1a), cvar `vulkan_present_keep_swapchain_pipeline` | `toohuman_018.log`: deployed, smoke check only (menus) | Menus: 16.8 ms per paint, ~60 paints/s | Menus: `pipe_new#1` once then 0, `imgwait#0`, paint CPU 0.4 ms (was 5.4–6.1) | **Deployed, smoke check passed.** Awaiting benchmark segments. |
+| **103p** | Performance, visually invariant (`R103p-paintfix`, SDK `7190b4a`, T-004): keep the swapchain paint pipeline between paints (H-PR1a), cvar `vulkan_present_keep_swapchain_pipeline` | `toohuman_018.log`: `0.1a` cutscene (1,540–2,310 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,380–4,890 d/f) | `0.1b` 50.0 ms (gpu 48.3) · `0.1c` 66.5 ms (gpu 61.0); p50 unchanged | **Paints keep up with guest frames** (idle 80 paints / 40 refreshes per 2 s, was 21 / 42); `imgwait#0`; paint 96 → 25 ms. **New:** CP `submit` 0.1 → 13.4 ms, `pres` 6.8 → 19.9 ms; idle 67 ms frames 3% → 13%, >100 ms 0 → 7 | **H-PR1a confirmed; user: "notably smoother", ~20 FPS, with hitching every few seconds.** New hypothesis H-PR2: queue-lock contention during a blocking present. |
 
 ---
 
@@ -816,7 +816,54 @@ Every run strictly adheres to:
   ```
   - Menus, vs Run 103a-3 (`15:22:41`: `cpu=6.0ms guest=5.7 imgwait=0.0#119`): the pipeline is created once (`pipe_new#1`) and then kept; `imgwait#0`; `guest` 5.7 → 0.1 ms; paint CPU 6.0 → 0.4 ms. Paints are still vsync-bound at 16.8 ms, now almost entirely in `acq_blk` (vkAcquireNextImageKHR).
   - No `Failed to open`. New markers print.
-- **Result / Verdict:** pending the benchmark segments (0.1a, 0.1b, 0.1c) and the user's visual check.
+- **Benchmark (user, 2026-11-22):** 15:39–15:40 opening cutscene (started partway into 15:39); 15:40 skipped to the menu, loaded into the bridge, idled; 15:41 combat; 15:42 paused. Segments in the log: cutscene 15:39:27–15:40:02 (1,540–2,310 d/f), idle 15:40:34–15:41:05 (4,305 d/f), combat 15:41:21–15:41:54 (4,380–4,890 d/f), pause 15:42:05–15:43:08 (4,351 d/f; a different pause view than Run 103a-3's 4,511, so not compared).
+- **Scene match vs Run 103a-3:** idle 4,305 d/f in both; p50 50.0 vs 49.9, gpu 48.3 vs 47.9 (+0.4 ms, under the 1 ms rule). Combat 15:41:25 p50 66.5 / gpu 61.0 (103a-3 15:25:23: 66.7 / 62.7). Comparable.
+- **Measurement (`toohuman_018.log`, verbatim, level/thread prefix trimmed; `[port-perf]` cut after `pres=`):**
+  ```text
+  --- 0.1b Bridge Idle ---
+  [15:40:44.765] [port-perf] frames=41 p50=50.1ms p90=51.0ms p99=66.2ms max=66.3ms gpu=48.4ms(span=48.4ms #41) cp_idle=6ms draws=176505(4305/f) ... pm4=49.8ms (prim=3.6 tex=3.3 rt=0.8 pipe=0.7 bind=4.5 draw=0.5 res=0.3) def_exec=4.3ms submit=13.4ms pres=19.9ms
+  [15:40:44.765] [port-perf-hist] <=17ms=0 <=34ms=4 <=50ms=32 <=67ms=5 <=100ms=0 >100ms=0 | 1%_low=15.1fps(66.2ms) 0.1%_low=15.1fps(66.2ms)
+  [15:40:44.780] [port-perf-paint] win=2032ms n=80 total=25.4ms cpu=0.5ms max=48.6ms | reset=0.0 acq_blk=8.7 consume=0.0 guest=0.1 (refwait=0.0#0 imgwait=0.0#0) upd=0.0 ui=0.1 tail=0.1 unacct=16.4 | pipe_wait#0 pipe_new#0
+  [15:40:44.789] [port-perf-cp] pm4=49.8ms busy=44.0ms waits=5.8ms[wfn=0.0 wrm_mem=5.8 wrm_reg=0.0] wrm=558/f spun=1/f iters=10696/f | issue=18.6 swap=20.4 pres=19.9 def_exec=4.3 intr=0.1(#3/f) pbe=0.0 rest=4.9
+  [15:40:44.945] [port-perf-present] win=2006ms refresh=40 mode[ui=40 guest=0 none=0] refr_impl=19.6ms | paint_ui=80(50.1ms) paint_guest=0(0.0ms) paint_max=49.8ms | await=0.0 acq=17.7 submit=0.1 qpres=31.9 | req_lat=2.5ms(#40)
+  --- 0.1c Bridge Combat ---
+  [15:41:25.116] [port-perf] frames=32 p50=66.5ms p90=67.3ms p99=67.6ms max=82.9ms gpu=61.0ms(span=61.0ms #32) cp_idle=13ms draws=148094(4627/f) ... pm4=62.0ms (prim=4.6 tex=4.1 rt=1.0 pipe=0.9 bind=6.5 draw=0.5 res=0.4) def_exec=6.4ms submit=13.7ms pres=23.6ms
+  [15:41:25.136] [port-perf-cp] pm4=62.0ms busy=53.5ms waits=8.5ms[wfn=0.0 wrm_mem=8.5 wrm_reg=0.0] wrm=548/f spun=1/f iters=16113/f | issue=23.4 swap=24.2 pres=23.6 def_exec=6.4 intr=0.1(#3/f) pbe=0.0 rest=5.8
+  [15:41:25.277] [port-perf-paint] win=2003ms n=64 total=31.3ms cpu=0.5ms max=62.2ms | reset=0.0 acq_blk=8.1 consume=0.0 guest=0.1 (refwait=0.0#0 imgwait=0.0#0) upd=0.0 ui=0.1 tail=0.1 unacct=23.0 | pipe_wait#0 pipe_new#0
+  [15:41:25.405] [port-perf-present] win=2006ms refresh=32 mode[ui=32 guest=0 none=0] refr_impl=23.8ms | paint_ui=64(62.6ms) paint_guest=0(0.0ms) paint_max=62.4ms | await=0.0 acq=16.4 submit=0.1 qpres=45.7 | req_lat=3.9ms(#32)
+  --- 0.1a Opening cutscene ---
+  [15:39:52.207] [port-perf] frames=33 p50=66.2ms p90=67.1ms p99=67.3ms max=67.3ms gpu=60.3ms(span=60.3ms #33) cp_idle=4ms draws=68574(2078/f) ... pm4=60.8ms (prim=1.0 tex=1.5 rt=0.5 pipe=0.4 bind=3.1 draw=0.2 res=0.5) def_exec=3.9ms submit=33.0ms pres=39.1ms
+  [15:39:52.304] [port-perf-paint] win=2012ms n=33 total=60.9ms cpu=0.6ms max=61.7ms | reset=0.0 acq_blk=1.4 consume=0.0 guest=0.1 (refwait=0.0#0 imgwait=0.0#0) upd=0.0 ui=0.1 tail=0.1 unacct=59.3 | pipe_wait#0 pipe_new#0
+  ```
+- **Result:**
+
+  | Idle (4,305 d/f), vs Run 103a-3 | 103a-3 (`15:24:45`) | 103p (`15:40:44`) |
+  | :--- | :--- | :--- |
+  | Paints per 2 s / guest refreshes per 2 s | 21 / 42 | 80 / 40 |
+  | Paint `total` (per paint) | 96.4 ms | 25.4 ms |
+  | `imgwait` / `pipe_new#` | 89.6 ms #21 / — | 0.0 #0 / 0 |
+  | UI thread: where a paint waits | `imgwait` (GPU) | `unacct` 16.4 ms = vkQueuePresentKHR (T-002 `qpres` 31.9 ms per refresh = 16 ms per paint), `acq_blk` 8.7 ms |
+  | CP thread: `submit` / `pres` / `refr_impl` | 0.1 / 6.8 / 6.7 ms | 13.4 / 19.9 / 19.6 ms |
+  | CP `busy` / `wfn` | 26.9 / 12.3 ms | 44.0 / 0.0 ms |
+  | Frame p50 / gpu | 49.9 / 47.9 | 50.1 / 48.4 |
+
+  Guest frame-time histogram, summed over the whole segment:
+
+  | Segment | frames | ≤34 ms | ≤50 ms | ≤67 ms | ≤100 ms | >100 ms |
+  | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+  | 103a-3 idle (15 windows) | 628 | 12% | 85% | 3% | 0 | 0 |
+  | 103p idle (16 windows) | 647 | 16% | 70% | 13% | 0 | 7 (1%) |
+  | 103a-3 combat (20 windows) | 645 | 2% | 49% | 43% | 2% | 4% |
+  | 103p combat (17 windows) | 522 | 0% | 32% | 59% | 5% | 4% |
+
+  - In the cutscene the effect is largest: CP `submit` 33.0 ms and `pres` 39.1 ms per frame, and each UI paint spends 59.3 ms in vkQueuePresentKHR.
+  - The UI thread now paints about twice per new guest frame in idle (80 paints vs 40 refreshes per 2 s), so every other present repeats the same image.
+- **Verdict:**
+  1. **Confirmed (A/B across builds, only this change): H-PR1a.** The per-paint wait was the swapchain-pipeline branch: with `swapchain_format` stored, `imgwait#0` and `pipe_new#0` in every 3D segment, paint time 96 → 25 ms in idle, and every guest frame reaches the screen. The optional cvar-off A/B was not run; not needed, since the only code change sits in that branch.
+  2. **User observation (2026-11-22):** "notably smoother", "much closer to 20 overall", but "some hitching every few seconds". Consistent with the counters: on-screen rate ≈ guest rate (~20/s idle), and idle guest frame pacing got worse (67 ms frames 3% → 13%, seven > 100 ms frames vs none).
+  3. **Measured side effect:** the CP thread now loses ~13 ms per frame in vkQueueSubmit and ~13 ms more in RefreshGuestOutputImpl (idle), up to 33 / 39 ms in the cutscene. This used to be idle time spent waiting for the GPU (`wfn` 12.3 → 0), so p50 is unchanged, but it makes some guest frames miss a vblank.
+  4. **New hypothesis H-PR2:** queue-lock contention. `VulkanDevice::Queue` has one `std::recursive_mutex` (`include/rex/ui/vulkan/device.h:246`). The UI thread holds it for the whole of vkQueuePresentKHR (`vulkan_presenter.cpp`, present `AcquireQueue`), which now blocks for vsync / a free swapchain image (FIFO). The CP thread's vkQueueSubmit (`vulkan/command_processor.cpp:6195`) and the refresher submit in `RefreshGuestOutputImpl` take the same lock (if the present queue is the graphics queue 0, which is likely on Adreno). Painting each guest frame twice doubles the time the lock is held. **Measurement:** time lock acquisition separately from the Vulkan call for the CP submit, the refresher submit, and the UI submit/present, and log whether present and graphics share a queue (card T-005, instrumentation only).
+  5. Temperature 64–77.7 °C, no change in the pattern.
 
 ---
 

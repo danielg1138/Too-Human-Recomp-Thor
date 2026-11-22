@@ -1,8 +1,8 @@
 # Active Context (update after every run)
 
 **As of:** 2026-11-22 (Claude Code is the primary agent; the Cline Plan/Act split is optional, see `.clinerules/10-workflow-roles.md`)
-**Last completed run:** Run 103a-3, paint-path segment timers on the Thor (`toohuman_017.log`, build `R103-paint`, card T-003). See `RUN_LOG.md`.
-**Deployed build:** Android jniLibs and the installed APK match SDK commit `1a25f8d` (tag `run-103a3`).
+**Last completed run:** Run 103p, swapchain paint pipeline fix on the Thor (`toohuman_018.log`, build `R103p-paintfix`, card T-004). See `RUN_LOG.md`.
+**Deployed build:** Android jniLibs and the installed APK match SDK commit `7190b4a` (tag `run-103p`).
 
 ## Where we are
 Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a matches Run 102):
@@ -15,13 +15,13 @@ Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a m
 - Main 2x RT `0x0C84000` is the largest GPU item (~28 ms idle, 32–39 ms combat). Fixed cost in every scene: `xfer` ~7 ms, resolves ~5–6.5 ms, ~5 ms gaps (Run 102).
 - **H-C1 (CP co-bottleneck):** rejected for cutscene and idle; holds for combat (busy > 33 ms). The Run 104 trigger (busy > 30 ms) is met only in combat.
 - **Confirmed:** painting runs on the UI thread (FIFO swapchain, `mode[ui=N guest=0]`); acquire/submit/present ≈ 0 ms.
-- **H-PR1 located (Run 103a-3, counter):** in 3D the screen gets about half the guest frames because each UI paint spends ~90 of ~96 ms (idle) / up to 119 of 126 ms (combat) waiting for GPU completion in an image-replace wait (`imgwait`) inside `PaintAndPresentImpl`, once per paint. UI-thread CPU is only ~6.5 ms per paint.
-- **Hypothesis H-PR1a (code reading):** it is the swapchain-pipeline branch (`src/ui/vulkan/vulkan_presenter.cpp` ~1959). `GuestOutputPaintPipeline::swapchain_format` is never assigned (upstream bug too), so every paint waits for the previous paint, destroys and recreates the final-effect pipeline.
+- **H-PR1 fixed (Run 103p, confirmed):** the per-paint GPU wait was the swapchain-pipeline branch (`swapchain_format` was never stored). With T-004 every guest frame reaches the screen (idle ~20/s, was ~10). User: "notably smoother", ~20 FPS, but hitching every few seconds.
+- **Hypothesis H-PR2 (new, likely cause of the hitching):** queue-lock contention. The UI thread holds the queue's `recursive_mutex` through a vkQueuePresentKHR that now blocks (~16 ms per paint idle, ~59 ms cutscene), and the CP thread's vkQueueSubmit and refresher submit wait on it: CP `submit` 0.1 → 13.4 ms, `pres` 6.8 → 19.9 ms (idle). Idle 67 ms frames 3% → 13%, seven >100 ms frames. The UI also paints ~2x per guest frame (80 paints / 40 refreshes per 2 s).
 - **Hypothesis H-P2':** combat spikes of 184–400 ms come from CP-side processing of newly streamed geometry. Needs 103(c).
 - 30 FPS needs GPU ≤30 ms: −18 ms idle, −30 to −34 ms combat. H-PR1 has to be fixed for any GPU win to reach the screen.
 
 ## Next step
-1. **T-004 (performance, visually invariant, own run):** one line in `PaintAndPresentImpl`: set `swapchain_effect_pipeline.swapchain_format = paint_context_.swapchain_render_pass_format;` after a successful `CreateGuestOutputPaintPipeline`. Keep the T-002/T-003 timers. Expect `imgwait#` → 0, paint `total` → 16.7–33 ms, presents/s ≈ guest refreshes/s. Done: SDK `7190b4a`, `tasks/done/T-004-paint-pipeline-format.md` (cvar `vulkan_present_keep_swapchain_pipeline`, counters `pipe_wait#`/`pipe_new#`, build tag `R103p-paintfix`). Built, not deployed. Next: deploy as Run 103p.
+1. **T-005 (instrumentation only):** split queue-lock wait from the Vulkan call for CP vkQueueSubmit (`vulkan/command_processor.cpp:6195`), the refresher submit in `RefreshGuestOutputImpl`, and the UI submit/present; log whether the present queue is the graphics queue. Tests H-PR2. Possible fixes after that (separate runs): present from a separate queue if the device has one, or skip repaints when no new guest frame is ready.
 2. Persisted `VkPipelineCache` (boot/first-use stutter) deferred to Run 107 as its own run; needs a pipeline-creation counter first (Rule 2).
 3. Then the rest of Run 103: (b) forced render-pass ends by call site, (c) upload counters, (d) `xfer` breakdown. (e) is done.
 
