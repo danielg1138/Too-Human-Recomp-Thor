@@ -21,7 +21,7 @@ Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a m
 - 30 FPS needs GPU ≤30 ms: −18 ms idle, −30 to −34 ms combat. H-PR1 has to be fixed for any GPU win to reach the screen.
 
 ## Next step
-1. **T-006 (performance, visually invariant, own run):** present from a second queue: enable 2 queues in family 0 (`vulkan_device.cpp` ~481) and use queue index 1 for vkQueuePresentKHR in `vulkan_presenter.cpp` (~2420), ideally behind a cvar for A/B. Success = CP `sub_wait` ≈ 0, `pres` back to ~6–7 ms, fewer 67 ms / >100 ms idle frames, and the user sees less hitching. A second, separate option: skip repaints with no new guest frame (UI paints ~2× per guest frame).
+1. **Run 103r (T-006 built and committed, SDK `0f8084b`, not deployed yet):** deploy `R103r-presentq` and run the benchmark. **T-006 (performance, visually invariant, own run):** present from a second queue: enable 2 queues in family 0 (`vulkan_device.cpp` ~481) and use queue index 1 for vkQueuePresentKHR in `vulkan_presenter.cpp` (~2420), ideally behind a cvar for A/B. Success = CP `sub_wait` ≈ 0, `pres` back to ~6–7 ms, fewer 67 ms / >100 ms idle frames, and the user sees less hitching. A second, separate option: skip repaints with no new guest frame (UI paints ~2× per guest frame).
 2. Persisted `VkPipelineCache` (boot/first-use stutter) deferred to Run 107 as its own run; needs a pipeline-creation counter first (Rule 2).
 3. Then the rest of Run 103: (b) forced render-pass ends by call site, (c) upload counters, (d) `xfer` breakdown. (e) is done.
 

@@ -114,7 +114,15 @@ Success = no `error:` lines; steps 2-4 print ≥ 1; step 5 lists only `src/ui/vu
 ## Risks
 - The present-semaphore reuse was already only "after the paint fence" (`vulkan_presenter.cpp` destructor comment ~329-337). With present on another queue, the fence of a later queue-0 submit no longer orders the present's semaphore wait. Hypothesis: harmless in practice, because the paint-submission ring is deeper than the swapchain image count and acquire throttles first. Watch for validation-style errors or flicker; the cvar is the fallback.
 
-## Act report (filled in after the edit)
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+## Act report (2026-11-22, Claude Code)
+- Files changed: `src/ui/vulkan/vulkan_device.cpp` (+15), `src/ui/vulkan/vulkan_presenter.cpp` (+17/-5), `src/graphics/command_processor.cpp` (build tag only).
+- Build: both libs linked, no `error:` lines. `vulkan_separate_present_queue` in librexruntime.so: 4; `present_queue=`: 1; `R103r-presentq` in librexgpu-xenos.so: 1. `diff --stat` lists only the three card files.
+- Anything unexpected: the first build failed at P1 (`unknown type name 'VulkanDevice'`). The T-005 helper block sits outside `namespace rex::ui::vulkan`. Fixed by writing the parameter type as `const rex::ui::vulkan::VulkanDevice*`. No other deviation.
+
+## Review (2026-11-22, Claude Code)
+- D1, D2, P1-P3, G1 applied as written, plus the namespace qualification above.
+- `may_support_presentation` is set in the family loop (~418-430) before D2 runs, and `queue_families` (the `VkQueueFamilyProperties` vector) is in scope. The existing priority array (`max_enabled_queues_per_family`) and the vkGetDeviceQueue loop (~830) cover the second queue without changes.
+- Cvar off: `queues.size()` stays 1, `PortPresentQueueIndex` returns 0, and every call is the same as in Run 103q.
+- Cvar on: only the graphics family gets a second queue, so `PortPresentQueueIndex` can only return 1 for that family. Every other `AcquireQueue(..., 0)` site is unchanged. The swapchain stays `EXCLUSIVE` (same family).
+- Hard constraints: no `include/` change, no new state, no generated code.
+- SDK commit `0f8084b`. Not deployed yet (user asked to hold the Thor run).
