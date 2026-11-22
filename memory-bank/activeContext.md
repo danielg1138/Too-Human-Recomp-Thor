@@ -21,7 +21,7 @@ Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a m
 - 30 FPS needs GPU ≤30 ms: −18 ms idle, −30 to −34 ms combat. H-PR1 has to be fixed for any GPU win to reach the screen.
 
 ## Next step
-1. **T-004 (performance, visually invariant, own run):** one line in `PaintAndPresentImpl`: set `swapchain_effect_pipeline.swapchain_format = paint_context_.swapchain_render_pass_format;` after a successful `CreateGuestOutputPaintPipeline`. Keep the T-002/T-003 timers. Expect `imgwait#` → 0, paint `total` → 16.7–33 ms, presents/s ≈ guest refreshes/s. Card written: `tasks/active/T-004-paint-pipeline-format.md` (cvar `vulkan_present_keep_swapchain_pipeline`, counters `pipe_wait#`/`pipe_new#`, build tag `R103p-paintfix`), awaiting user OK.
+1. **T-004 (performance, visually invariant, own run):** one line in `PaintAndPresentImpl`: set `swapchain_effect_pipeline.swapchain_format = paint_context_.swapchain_render_pass_format;` after a successful `CreateGuestOutputPaintPipeline`. Keep the T-002/T-003 timers. Expect `imgwait#` → 0, paint `total` → 16.7–33 ms, presents/s ≈ guest refreshes/s. Done: SDK `7190b4a`, `tasks/done/T-004-paint-pipeline-format.md` (cvar `vulkan_present_keep_swapchain_pipeline`, counters `pipe_wait#`/`pipe_new#`, build tag `R103p-paintfix`). Built, not deployed. Next: deploy as Run 103p.
 2. Persisted `VkPipelineCache` (boot/first-use stutter) deferred to Run 107 as its own run; needs a pipeline-creation counter first (Rule 2).
 3. Then the rest of Run 103: (b) forced render-pass ends by call site, (c) upload counters, (d) `xfer` breakdown. (e) is done.
 

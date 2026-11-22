@@ -30,3 +30,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | Run 103a | Deployed + benchmark (`toohuman_016.log`) | `run-103` (both repos) |
 | T-003 | `[port-perf-paint]` paint-path segment timers | SDK `1a25f8d` |
 | Run 103a-3 | Deployed + benchmark (`toohuman_017.log`), H-PR1 located in `imgwait` | `run-103a3` (both repos) |
+| T-004 | Keep swapchain paint pipeline (H-PR1a fix) + `pipe_wait#`/`pipe_new#` | SDK `7190b4a` |

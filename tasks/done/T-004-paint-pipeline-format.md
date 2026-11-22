@@ -111,7 +111,14 @@ Success = no `error:` lines; steps 2-4 print ≥ 1; step 5 lists only `src/ui/vu
 | With fix: waits gone but paints still ~2 guest frames | Another blocking point; check `acq_blk`/`tail` (FIFO/present backpressure) |
 | GPU span or frame p50 worse by > 1 ms on matched scenes | More paints cost GPU time; record it and weigh against the on-screen gain |
 
-## Act report
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+## Act report (2026-11-22, Claude Code)
+- Files changed: `src/ui/vulkan/vulkan_presenter.cpp` (+16/-2), `src/graphics/command_processor.cpp` (build tag only).
+- Build: both libs linked, no `error:` lines. `pipe_new#` in librexruntime.so: 1; cvar name: 4; `R103p-paintfix` in librexgpu-xenos.so: 1. `diff --stat` lists only the two files.
+- Anything unexpected: none.
+
+## Review (2026-11-22, Claude Code)
+- F1-F4 and G1 applied as written; 19 placeholders / 19 arguments (counted).
+- The format is stored only after a successful create, and only with the cvar on. With the cvar off the code path is the same as before (field stays UNDEFINED).
+- A real swapchain format change rebuilds the render pass with the new format (`vulkan_presenter.cpp` ~1007-1080), so the branch still fires and rebuilds the pipeline. A rebuilt render pass with the same format stays compatible with the old pipeline (Vulkan render pass compatibility depends on attachment formats/samples, not loadOp).
+- Hard constraints: no `include/` change (the field already exists), file-static counters, cvar defined in the `.cpp`, no generated code.
+- SDK commit `7190b4a`. Not deployed yet.

@@ -1134,7 +1134,7 @@ index 9ac8d15..1d370b1 100644
        return result;
      }
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..d6aa6df 100644
+index a744375..9c57a47 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,18 @@
@@ -1484,7 +1484,7 @@ index a744375..d6aa6df 100644
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103-paint date={} time={}", __DATE__, __TIME__);
++  REXGPU_INFO("[port-build] build_tag=R103p-paintfix date={} time={}", __DATE__, __TIME__);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
    // VdGetCurrentDisplayGamma.
@@ -8456,7 +8456,7 @@ index b94fe9e..0c40a4e 100644
  
    rex::InitLogging(log_config);
 diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
-index 23645ef..4447405 100644
+index 23645ef..c5fc9ca 100644
 --- a/src/ui/vulkan/vulkan_presenter.cpp
 +++ b/src/ui/vulkan/vulkan_presenter.cpp
 @@ -12,9 +12,11 @@
@@ -8471,10 +8471,14 @@ index 23645ef..4447405 100644
  #include <memory>
  #include <utility>
  #include <vector>
-@@ -58,6 +60,118 @@ REXCVAR_DEFINE_BOOL(vulkan_allow_present_mode_mailbox, true, "UI/Vulkan",
+@@ -58,6 +60,126 @@ REXCVAR_DEFINE_BOOL(vulkan_allow_present_mode_mailbox, true, "UI/Vulkan",
  REXCVAR_DEFINE_BOOL(vulkan_allow_present_mode_fifo_relaxed, true, "UI/Vulkan",
                      "Allow FIFO relaxed present mode");
  
++REXCVAR_DEFINE_BOOL(vulkan_present_keep_swapchain_pipeline, true, "UI/Vulkan",
++                    "Keep the guest output swapchain pipeline between paints (T-004); "
++                    "false recreates it every paint after a GPU wait (old behavior)");
++
 +// Run 103(a) part 2: presenter timers (defined in src/ui/presenter.cpp).
 +extern std::atomic<uint64_t> g_port_pres_await_ns;
 +extern std::atomic<uint64_t> g_port_pres_acquire_ns;
@@ -8503,6 +8507,8 @@ index 23645ef..4447405 100644
 +static std::atomic<uint64_t> g_port_paint_seg_ns[kPortSegCount] = {};
 +static std::atomic<uint64_t> g_port_paint_refwait_n{0};
 +static std::atomic<uint64_t> g_port_paint_imgwait_n{0};
++static std::atomic<uint64_t> g_port_paint_pipewait_n{0};  // T-004: pipeline-branch waits only
++static std::atomic<uint64_t> g_port_paint_pipenew_n{0};   // T-004: swapchain pipeline creations
 +static std::atomic<uint64_t> g_port_paint_n{0};
 +static std::atomic<uint64_t> g_port_paint_total_ns{0};
 +static std::atomic<uint64_t> g_port_paint_cpu_ns{0};
@@ -8575,22 +8581,24 @@ index 23645ef..4447405 100644
 +    }
 +    uint64_t refwait_n = g_port_paint_refwait_n.exchange(0);
 +    uint64_t imgwait_n = g_port_paint_imgwait_n.exchange(0);
++    uint64_t pipewait_n = g_port_paint_pipewait_n.exchange(0);
++    uint64_t pipenew_n = g_port_paint_pipenew_n.exchange(0);
 +    REXLOG_INFO(
 +        "[port-perf-paint] win={:.0f}ms n={} total={:.1f}ms cpu={:.1f}ms max={:.1f}ms | "
 +        "reset={:.1f} acq_blk={:.1f} consume={:.1f} guest={:.1f} (refwait={:.1f}#{} "
-+        "imgwait={:.1f}#{}) upd={:.1f} ui={:.1f} tail={:.1f} unacct={:.1f}",
++        "imgwait={:.1f}#{}) upd={:.1f} ui={:.1f} tail={:.1f} unacct={:.1f} | pipe_wait#{} pipe_new#{}",
 +        float(now - last) / 1000000.0f, n, total_ms, cpu_ms, max_ms, seg_ms[kPortSegReset],
 +        seg_ms[kPortSegAcquire], seg_ms[kPortSegConsume], seg_ms[kPortSegGuest],
 +        seg_ms[kPortSegRefWait], refwait_n, seg_ms[kPortSegImgWait], imgwait_n,
 +        seg_ms[kPortSegUpdate], seg_ms[kPortSegUi], seg_ms[kPortSegTail],
-+        total_ms - main_sum_ms);
++        total_ms - main_sum_ms, pipewait_n, pipenew_n);
 +  }
 +};
 +
  namespace rex {
  namespace ui {
  namespace vulkan {
-@@ -1529,15 +1643,19 @@ bool VulkanPresenter::GuestOutputImage::Initialize() {
+@@ -1529,15 +1651,19 @@ bool VulkanPresenter::GuestOutputImage::Initialize() {
  }
  
  Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_drawers) {
@@ -8610,7 +8618,7 @@ index 23645ef..4447405 100644
    const PaintContext::Submission& paint_submission =
        *paint_context_.submissions[current_paint_submission_index % paint_submission_count];
  
-@@ -1566,12 +1684,15 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -1566,12 +1692,15 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
    }
    // vkResetCommandPool resets from both initial and recording states, still
    // safe to return early from this function in case of an error.
@@ -8626,7 +8634,7 @@ index 23645ef..4447405 100644
    switch (acquire_result) {
      case VK_SUCCESS:
      case VK_SUBOPTIMAL_KHR:
-@@ -1632,9 +1753,11 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -1632,9 +1761,11 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
    GuestOutputPaintConfig guest_output_paint_config;
    std::shared_ptr<GuestOutputImage> guest_output_image;
    {
@@ -8638,7 +8646,7 @@ index 23645ef..4447405 100644
      if (guest_output_mailbox_index != UINT32_MAX) {
        assert_true(guest_output_images_[guest_output_mailbox_index].ever_successfully_refreshed);
        guest_output_image = guest_output_images_[guest_output_mailbox_index].image;
-@@ -1686,9 +1809,13 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -1686,9 +1817,13 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
            }
            // Await the completion of the usage of the old guest output image and
            // its descriptors.
@@ -8655,7 +8663,7 @@ index 23645ef..4447405 100644
          }
          guest_output_image_paint_ref_index = guest_output_image_paint_ref_new_index;
          // The actual submission index will be set if the image is actually
-@@ -1735,8 +1862,12 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -1735,8 +1870,12 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
              // Need to replace immediately as a new image with the requested
              // size is needed.
              if (intermediate_image_ptr_ref) {
@@ -8670,12 +8678,13 @@ index 23645ef..4447405 100644
                intermediate_image_ptr_ref.reset();
                util::DestroyAndNullHandle(dfn.vkDestroyFramebuffer, device,
                                           paint_context_.guest_output_intermediate_framebuffers[i]);
-@@ -1828,8 +1959,12 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -1828,18 +1967,29 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
            if (swapchain_effect_pipeline.swapchain_pipeline != VK_NULL_HANDLE &&
                swapchain_effect_pipeline.swapchain_format !=
                    paint_context_.swapchain_render_pass_format) {
 -            paint_context_.submission_tracker.AwaitSubmissionCompletion(
 -                paint_context_.guest_output_image_paint_last_submission);
++            g_port_paint_pipewait_n.fetch_add(1, std::memory_order_relaxed);
 +            {
 +              uint64_t port_w = PortPresNowNs();
 +              paint_context_.submission_tracker.AwaitSubmissionCompletion(
@@ -8685,7 +8694,23 @@ index 23645ef..4447405 100644
              util::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
                                         swapchain_effect_pipeline.swapchain_pipeline);
            }
-@@ -2106,6 +2241,7 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+           if (swapchain_effect_pipeline.swapchain_pipeline == VK_NULL_HANDLE) {
+             assert_true(CanGuestOutputPaintEffectBeFinal(swapchain_effect));
+             assert_true(guest_output_paint_fs_[size_t(swapchain_effect)] != VK_NULL_HANDLE);
++            g_port_paint_pipenew_n.fetch_add(1, std::memory_order_relaxed);
+             swapchain_effect_pipeline.swapchain_pipeline = CreateGuestOutputPaintPipeline(
+                 swapchain_effect, paint_context_.swapchain_render_pass);
+             if (swapchain_effect_pipeline.swapchain_pipeline == VK_NULL_HANDLE) {
+               guest_output_flow.effect_count = 0;
++            } else if (REXCVAR_GET(vulkan_present_keep_swapchain_pipeline)) {
++              // T-004: remember the render pass format this pipeline was made
++              // for, so it is only recreated when the format really changes.
++              swapchain_effect_pipeline.swapchain_format =
++                  paint_context_.swapchain_render_pass_format;
+             }
+           }
+         }
+@@ -2106,6 +2256,7 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
      }
    }
  
@@ -8693,7 +8718,7 @@ index 23645ef..4447405 100644
    // Release main target guest output image references that aren't needed
    // anymore (this is done after various potential guest-output-related main
    // target submission tracker waits so the completed submission value is the
-@@ -2141,6 +2277,7 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -2141,6 +2292,7 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
      swapchain_image_clear_needed = false;
    }
  
@@ -8701,7 +8726,7 @@ index 23645ef..4447405 100644
    if (execute_ui_drawers) {
      // Draw the UI.
      VulkanUIDrawContext ui_draw_context(
-@@ -2152,6 +2289,7 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -2152,6 +2304,7 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
    }
  
    dfn.vkCmdEndRenderPass(draw_command_buffer);
@@ -8709,7 +8734,7 @@ index 23645ef..4447405 100644
  
    dfn.vkEndCommandBuffer(draw_command_buffer);
  
-@@ -2195,11 +2333,14 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -2195,11 +2348,14 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
        ui_fence_acquisition = ui_submission_tracker_.AcquireFenceToAdvanceSubmission();
      }
      VkResult submit_result;
@@ -8724,7 +8749,7 @@ index 23645ef..4447405 100644
        if (ui_fence_acquisition.fence() != VK_NULL_HANDLE && submit_result == VK_SUCCESS) {
          if (dfn.vkQueueSubmit(queue_acquisition.queue(), 0, nullptr,
                                ui_fence_acquisition.fence()) != VK_SUCCESS) {
-@@ -2227,6 +2368,7 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -2227,6 +2383,7 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
      }
    }
  
@@ -8732,7 +8757,7 @@ index 23645ef..4447405 100644
    VkPresentInfoKHR present_info;
    present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
    present_info.pNext = nullptr;
-@@ -2236,11 +2378,13 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+@@ -2236,11 +2393,13 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
    present_info.pSwapchains = &paint_context_.swapchain;
    present_info.pImageIndices = &swapchain_image_index;
    present_info.pResults = nullptr;
@@ -8746,7 +8771,7 @@ index 23645ef..4447405 100644
    }
    switch (present_result) {
      case VK_SUCCESS:
-@@ -2589,6 +2733,7 @@ VkPipeline VulkanPresenter::CreateGuestOutputPaintPipeline(GuestOutputPaintEffec
+@@ -2589,6 +2748,7 @@ VkPipeline VulkanPresenter::CreateGuestOutputPaintPipeline(GuestOutputPaintEffec
    VkPipelineInputAssemblyStateCreateInfo input_assembly_state = {};
    input_assembly_state.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
    input_assembly_state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
