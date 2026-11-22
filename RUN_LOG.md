@@ -34,6 +34,7 @@ Every run strictly adheres to:
 | **101** | Step 2.1: D3D Ring Buffer Spin Elimination (`sub_8274F120` cooperative sleep hook) | Ayn Thor Max (Adreno 740 / SD8G2) (`toohuman_009.log`) | `50.1 ms` (cutscene ~2200 draws/f); `33.7 ms` (`p90=50.2 ms`, gameplay ~2780 draws/f); `16.5 ms` (menu) | Guest thread `t9382` CPU utilization dropped from **100% spin → 10.0%** (`S` state, `sleep_ms≈1057/2s`). Sustained thermals held at **60.5°C (cutscene) / ~63°C (gameplay)**. **Audit 11-07 Correction:** "Doubled 3D FPS" and "unclogged memory bus" claims are **withdrawn** (compared ~2200-draw cutscene against ~15000-draw gameplay; Run 097 already measured 50.6 ms on the cutscene without the hook). Gameplay `p50=33.7 / p90=50.2` reflects 33/50 ms vblank alternation (judder). | **Confirmed Fact (CPU & Thermals):** Ringbuffer CPU spin eliminated (100% → 10%); sustained gameplay thermals stabilized at ~63°C. Frame-time effect on matched scenes is unmeasured pending M0 benchmark. |
 | **102** | M0/M1 baseline (`M0-telemetry-v2`) | `toohuman_015_full.log`: `0.1a` cutscene (1,557–2,287 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,450–4,800 d/f), Attract #2 (~15,080 d/f) | `0.1a` 49.8–50.9 ms (gpu 46.8–56.8) · `0.1b` 49.8–50.1 ms (gpu 48.0–48.3) · `0.1c` 66.1–66.6 ms sustained (gpu 59.4–64.3) · Attract #2 99.7 ms (gpu 95.6) | GPU: main 2x RT `0x0C84000` 27.8 ms idle / 32–39 ms combat; fixed `xfer` ~7 ms + resolves ~5 ms in every scene. CP thread ≤40 ms (idle) / ≤50 ms (combat) excluding fence wait (co-bottleneck hypothesis). Combat spikes 184–400 ms co-occur with `io_reads` and window `prim=67 ms`/`bind=18 ms`; not with interp or pso_new. | **M1 done, re-audited 11-09** (see the Run 102 correction note and the plan's M1 re-audit). Next: Run 103 instrumentation. |
 | **103a** | Instrumentation only (`R103-instr`, SDK `71c4306`): `[port-perf-cp]` CP busy/wait split + `[port-perf-present]` presenter timers | `toohuman_016.log`: `0.1a` cutscene (~1,900 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,560–4,950 d/f) | `0.1a` 50.2 ms · `0.1b` 50.0 ms (gpu 48.6) · `0.1c` 66.5 ms (gpu 62.3); matches Run 102 | CP busy excl. waits: 16.5 / 27.5 / 37.4 ms. **Presents (UI thread): ~10/s in 3D vs ~20/s guest frames; each paint ~96–128 ms, none of it in await/acquire/submit/present** | **Measured:** H-C1 rejected for cutscene/idle (busy < 30 ms), holds for combat (busy ~37 ms). **New hypothesis H-PR1:** on-screen rate in 3D is half the guest rate; cause untimed inside `PaintAndPresentImpl`. |
+| **103a-3** | Instrumentation only (`R103-paint`, SDK `1a25f8d`): `[port-perf-paint]` segment timers inside `PaintAndPresentImpl` (T-003) | `toohuman_017.log`: deployed, smoke check only (menus) | Menus: 16.8 ms per paint, ~60 paints/s | Benchmark not played yet | **Deployed, smoke check passed.** Awaiting benchmark segments. |
 
 ---
 
@@ -750,6 +751,22 @@ Every run strictly adheres to:
   3. **Measured (counter):** in 3D the UI thread calls `PaintAndPresent` about half as often as the guest refreshes its output (idle 10.4/s vs 20.3/s; combat 7.8/s vs 15.6/s). Each paint takes ≈ 2 guest frames (96 ms at 50 ms frames, 128 ms at 66 ms).
   4. **New hypothesis H-PR1:** the on-screen frame rate in 3D is half the guest frame rate (~10 FPS in bridge idle). The ~100 ms per paint is spent inside `VulkanPresenter::PaintAndPresentImpl` outside the four timed calls, plausibly blocked on GPU work queued behind guest frames, because it scales with GPU frame time. **Measurement:** user visual check, plus finer timers inside `PaintAndPresentImpl` (Run 103(a) part 3, card T-003).
   5. **User observation (2026-11-22):** on-screen smoothness "wavered a lot between 10 and 20" FPS, "10 more often than I would like." Consistent with H-PR1 (counter median ~10 presents/s, with short stretches at the full guest rate). H-PR1 stays a hypothesis until T-003 locates the blocking call.
+
+---
+
+### Run 103a-3: Paint-Path Segment Timers (`R103-paint`)
+- **Context:** Run 103(a) part 3, card T-003 (`tasks/done/T-003-paint-path-timers.md`). Instrumentation only. SDK `1a25f8d`. Deployed 2026-11-22 15:19 (jniLibs and APK libs checked with `cmp`).
+- **Hypothesis tested:** *H-PR1*: each 3D paint (~96–128 ms) blocks inside `PaintAndPresentImpl` outside T-002's four timed calls. The card's decision table says which segment points to which fix.
+- **Smoke check (`toohuman_017.log`, menus only, verbatim, prefix trimmed):**
+  ```text
+  [15:19:55.424] [port-build] build_tag=R103-paint date=Nov 22 2026 time=15:17:49
+  [15:22:41.205] [port-perf-paint] win=2001ms n=119 total=16.8ms cpu=6.0ms max=23.5ms | reset=0.0 acq_blk=10.7 consume=0.0 guest=5.7 (refwait=0.0#0 imgwait=0.0#119) upd=0.0 ui=0.1 tail=0.1 unacct=0.2
+  [15:22:41.393] [port-perf-present] win=2013ms refresh=61 mode[ui=61 guest=0 none=0] refr_impl=0.6ms | paint_ui=120(33.0ms) paint_guest=0(0.0ms) paint_max=20.3ms | await=0.0 acq=21.0 submit=0.1 qpres=0.4 | req_lat=7.3ms(#61)
+  ```
+  - New build loaded, new line prints, no `Failed to open`. Menu paints are 16.8 ms (vsync), matching Run 103a's menu reference. Segments sum to `total` (`unacct` 0.2 ms).
+  - In menus the vsync wait shows up in `acq_blk` (vkAcquireNextImageKHR, ~10.7 ms). T-002's `acq` agrees (33.0 ms paint per refresh vs 21.0 ms acquire per refresh).
+  - **Side observation (Hypothesis, not yet relevant):** `imgwait` fires once per paint (`#119`) at 0.0 ms, so one of the two image-replace branches (intermediate image resize or swapchain pipeline format mismatch) is taken on every paint, and `guest` costs 5.7 ms CPU per paint in menus. Check in the 3D segments whether this repeats and how much `guest` costs there.
+- **Result / Verdict:** pending the benchmark segments (0.1a, 0.1b, 0.1c).
 
 ---
 
