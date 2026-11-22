@@ -1,8 +1,8 @@
 # Active Context (update after every run)
 
 **As of:** 2026-11-22 (Claude Code is the primary agent; the Cline Plan/Act split is optional, see `.clinerules/10-workflow-roles.md`)
-**Last completed run:** Run 103p, swapchain paint pipeline fix on the Thor (`toohuman_018.log`, build `R103p-paintfix`, card T-004). See `RUN_LOG.md`.
-**Deployed build:** Android jniLibs and the installed APK match SDK commit `7190b4a` (tag `run-103p`).
+**Last completed run:** Run 103q, queue-lock wait timers on the Thor (`toohuman_019.log`, build `R103q-qlock`, card T-005). See `RUN_LOG.md`.
+**Deployed build:** Android jniLibs and the installed APK match SDK commit `36ddc5a` (tag `run-103q`).
 
 ## Where we are
 Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a matches Run 102):
@@ -16,16 +16,17 @@ Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a m
 - **H-C1 (CP co-bottleneck):** rejected for cutscene and idle; holds for combat (busy > 33 ms). The Run 104 trigger (busy > 30 ms) is met only in combat.
 - **Confirmed:** painting runs on the UI thread (FIFO swapchain, `mode[ui=N guest=0]`); acquire/submit/present ≈ 0 ms.
 - **H-PR1 fixed (Run 103p, confirmed):** the per-paint GPU wait was the swapchain-pipeline branch (`swapchain_format` was never stored). With T-004 every guest frame reaches the screen (idle ~20/s, was ~10). User: "notably smoother", ~20 FPS, but hitching every few seconds.
-- **Hypothesis H-PR2 (new, likely cause of the hitching):** queue-lock contention. The UI thread holds the queue's `recursive_mutex` through a vkQueuePresentKHR that now blocks (~16 ms per paint idle, ~59 ms cutscene), and the CP thread's vkQueueSubmit and refresher submit wait on it: CP `submit` 0.1 → 13.4 ms, `pres` 6.8 → 19.9 ms (idle). Idle 67 ms frames 3% → 13%, seven >100 ms frames. The UI also paints ~2x per guest frame (80 paints / 40 refreshes per 2 s).
+- **H-PR2 confirmed (Run 103q, counter):** present and graphics share one queue (`shared_queue=1`, family 0 queue 0, one mutex). The CP's per-frame vkQueueSubmit is almost entirely lock wait while the UI thread holds the lock through a blocking vkQueuePresentKHR: `sub_wait` 12.5 of `submit` 12.6 ms (idle), 15.1 of 15.3 (combat), 33.1 of 33.2 (cutscene); single waits up to 69–82 ms; 83% of idle frames wait > 1 ms. UI side and refresher fence submit wait 0.0. The swap submit runs inside the refresher, so this wait is the whole `pres` increase since T-004. Family 0 has `avail=3 enabled=1`. Hypothesis: this causes the hitching (not yet proven).
 - **Hypothesis H-P2':** combat spikes of 184–400 ms come from CP-side processing of newly streamed geometry. Needs 103(c).
 - 30 FPS needs GPU ≤30 ms: −18 ms idle, −30 to −34 ms combat. H-PR1 has to be fixed for any GPU win to reach the screen.
 
 ## Next step
-1. **T-005 (instrumentation only):** split queue-lock wait from the Vulkan call for CP vkQueueSubmit (`vulkan/command_processor.cpp:6195`), the refresher submit in `RefreshGuestOutputImpl`, and the UI submit/present; log whether the present queue is the graphics queue. Tests H-PR2. Possible fixes after that (separate runs): present from a separate queue if the device has one, or skip repaints when no new guest frame is ready.
+1. **T-006 (performance, visually invariant, own run):** present from a second queue: enable 2 queues in family 0 (`vulkan_device.cpp` ~481) and use queue index 1 for vkQueuePresentKHR in `vulkan_presenter.cpp` (~2420), ideally behind a cvar for A/B. Success = CP `sub_wait` ≈ 0, `pres` back to ~6–7 ms, fewer 67 ms / >100 ms idle frames, and the user sees less hitching. A second, separate option: skip repaints with no new guest frame (UI paints ~2× per guest frame).
 2. Persisted `VkPipelineCache` (boot/first-use stutter) deferred to Run 107 as its own run; needs a pipeline-creation counter first (Rule 2).
 3. Then the rest of Run 103: (b) forced render-pass ends by call site, (c) upload counters, (d) `xfer` breakdown. (e) is done.
 
 ## Open items / known issues
+- **Thor lid sensor:** in Run 103q the device slept mid-run with `reason=lid_switch` / `SW_LID -> CLOSED` (logcat) while the user was pausing. The screen went black, and the game kept running headless with no surface. If it repeats, check the clamshell and any magnet nearby (case or controller). After a wake, check that the swapchain is recreated (not yet tested).
 - The Mac SDK build is broken by stale PCHs after a macOS update (low priority; needs a clean reconfigure of `out/build/mac-arm64`).
 - Gradle needs `JAVA_HOME` set to Homebrew `openjdk@21` (see `.clinerules/20-build-deploy.md`).
 
