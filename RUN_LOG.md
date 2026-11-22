@@ -33,6 +33,7 @@ Every run strictly adheres to:
 | **100** | Diagnostic A/B Test: Title Card Video Swap (`sk_valkrye_logo.wmv` → `MSGS_Logo_...wmv`) | Startup Videos (`toohuman_008.log`) | `32.3–32.8 ms` (`p50`), `max = 704–2598 ms` during logo #2 | Identical stall (`max = 704–2598 ms`) occurred even with the smooth 30 FPS Microsoft video file in the Logo #2 slot. GPU idle for 1,661–2,451 ms. Guest main thread (`t32521`) `NtSuspendThread`/`NtResumeThread` churn + async streaming seek (`NtSetInformationFile`) + 7 unregistered functions in interpreter. | **Disproved:** Video file encoding does NOT cause the freeze. **Confirmed Fact:** Freeze is driven by engine boot lifecycle tasks (thread suspension churn & interpreter fallbacks) during Logo #2. |
 | **101** | Step 2.1: D3D Ring Buffer Spin Elimination (`sub_8274F120` cooperative sleep hook) | Ayn Thor Max (Adreno 740 / SD8G2) (`toohuman_009.log`) | `50.1 ms` (cutscene ~2200 draws/f); `33.7 ms` (`p90=50.2 ms`, gameplay ~2780 draws/f); `16.5 ms` (menu) | Guest thread `t9382` CPU utilization dropped from **100% spin → 10.0%** (`S` state, `sleep_ms≈1057/2s`). Sustained thermals held at **60.5°C (cutscene) / ~63°C (gameplay)**. **Audit 11-07 Correction:** "Doubled 3D FPS" and "unclogged memory bus" claims are **withdrawn** (compared ~2200-draw cutscene against ~15000-draw gameplay; Run 097 already measured 50.6 ms on the cutscene without the hook). Gameplay `p50=33.7 / p90=50.2` reflects 33/50 ms vblank alternation (judder). | **Confirmed Fact (CPU & Thermals):** Ringbuffer CPU spin eliminated (100% → 10%); sustained gameplay thermals stabilized at ~63°C. Frame-time effect on matched scenes is unmeasured pending M0 benchmark. |
 | **102** | M0/M1 baseline (`M0-telemetry-v2`) | `toohuman_015_full.log`: `0.1a` cutscene (1,557–2,287 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,450–4,800 d/f), Attract #2 (~15,080 d/f) | `0.1a` 49.8–50.9 ms (gpu 46.8–56.8) · `0.1b` 49.8–50.1 ms (gpu 48.0–48.3) · `0.1c` 66.1–66.6 ms sustained (gpu 59.4–64.3) · Attract #2 99.7 ms (gpu 95.6) | GPU: main 2x RT `0x0C84000` 27.8 ms idle / 32–39 ms combat; fixed `xfer` ~7 ms + resolves ~5 ms in every scene. CP thread ≤40 ms (idle) / ≤50 ms (combat) excluding fence wait (co-bottleneck hypothesis). Combat spikes 184–400 ms co-occur with `io_reads` and window `prim=67 ms`/`bind=18 ms`; not with interp or pso_new. | **M1 done, re-audited 11-09** (see the Run 102 correction note and the plan's M1 re-audit). Next: Run 103 instrumentation. |
+| **103a** | Instrumentation only (`R103-instr`, SDK `71c4306`): `[port-perf-cp]` CP busy/wait split + `[port-perf-present]` presenter timers | `toohuman_016.log`: `0.1a` cutscene (~1,900 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,560–4,950 d/f) | `0.1a` 50.2 ms · `0.1b` 50.0 ms (gpu 48.6) · `0.1c` 66.5 ms (gpu 62.3); matches Run 102 | CP busy excl. waits: 16.5 / 27.5 / 37.4 ms. **Presents (UI thread): ~10/s in 3D vs ~20/s guest frames; each paint ~96–128 ms, none of it in await/acquire/submit/present** | **Measured:** H-C1 rejected for cutscene/idle (busy < 30 ms), holds for combat (busy ~37 ms). **New hypothesis H-PR1:** on-screen rate in 3D is half the guest rate; cause untimed inside `PaintAndPresentImpl`. |
 
 ---
 
@@ -707,6 +708,47 @@ Every run strictly adheres to:
   2. **New hypothesis (H-C1 upgraded):** The CP thread is a co-bottleneck: `pm4 − wfn` ≤ 40 ms (idle) / ≤ 50 ms (combat), with the thread at 75–79% CPU. Unproven until wait packets and swapchain acquire are timed separately (Run 103).
   3. **Spikes:** 184–235 ms spikes co-occur with `io_reads=10–23` and with very high `prim`/`bind` window averages (67 / 18 ms). Not correlated with interp (spike frames have *lower* interp) and rarely with `pso_new` (3/20). Hypothesis H-P2': CP-side processing of newly streamed geometry.
   4. **Withdrawn:** "+11.4 ms from pass doubling" (55p → 32.0 ms vs 46p → 39.2 ms); "`pso_new=5` at 400 ms"; "29 unregistered functions drive heat"; "`--native_2x_msaa=false` = 1x MSAA" (it allocates 4x host RTs instead).
+
+### Run 103a: CP Busy-vs-Wait Split & Presenter Timers (`R103-instr`)
+- **Context:** Run 103(a) of `docs/PLAN_THOR_30FPS_V2.md` ("Revised M2 order"). Instrumentation only, no behavior change. Cards T-001 (`[port-perf-cp]`, `src/graphics/command_processor.cpp`) and T-002 (`[port-perf-present]`, `src/ui/presenter.cpp` + `src/ui/vulkan/vulkan_presenter.cpp`). Deployed 2026-11-22 14:53 (SDK `71c4306`, APK libs checked with `cmp`). Benchmark save identical to `2026-11-08_benchmark_quiet_combat` (md5).
+- **Hypotheses tested:**
+  - *H-C1:* the CP thread is a co-bottleneck: CP busy time excluding all waits is > 30 ms/frame.
+  - *H-P3:* with a FIFO swapchain, painting runs on the UI thread (`kUIThreadOnRequest`), and acquire/present cost is not on the CP thread.
+- **Scene match vs Run 102:** `0.1b` is 4,305 d/f in both runs; p50 50.0 vs 50.1, gpu 48.6 vs 48.1, pm4 48.9 vs 48.3. `0.1c` 15:01:23–15:01:39: p50 66.4–66.8, gpu 60.2–65.7 (Run 102: 66.6 / 62.0). Comparable.
+- **Measurement (`toohuman_016.log`, verbatim, level/thread prefix trimmed):**
+  ```text
+  [14:53:36.405] [port-build] build_tag=R103-instr date=Nov 22 2026 time=13:57:16
+  --- 0.1a Opening cutscene ---
+  [14:57:17.289] [port-perf] frames=37 p50=50.4ms p90=66.8ms p99=67.0ms max=67.4ms gpu=53.9ms(span=53.9ms #37) cp_idle=6ms draws=67829(1833/f) ... pm4=54.1ms (prim=0.6 tex=1.4 rt=0.4 pipe=0.3 bind=2.5 draw=0.2 res=0.4) def_exec=3.4ms submit=0.1ms pres=5.5ms
+  [14:57:17.309] [port-perf-cp] pm4=54.1ms busy=16.5ms waits=37.6ms[wfn=28.0 wrm_mem=9.6 wrm_reg=0.0] wrm=489/f spun=1/f iters=17099/f | issue=36.1 swap=6.1 pres=5.5 def_exec=3.4 intr=0.1(#3/f) pbe=0.0 rest=2.3
+  [14:57:17.977] [port-perf-present] win=2033ms refresh=38 mode[ui=38 guest=0 none=0] refr_impl=5.2ms | paint_ui=19(53.8ms) paint_guest=0(0.0ms) paint_max=111.6ms | await=0.0 acq=0.0 submit=0.0 qpres=0.1 | req_lat=89.8ms(#19)
+  --- 0.1b Bridge Idle ---
+  [15:00:39.240] [port-perf] frames=41 p50=49.9ms p90=50.5ms p99=50.6ms max=50.7ms gpu=48.5ms(span=48.5ms #41) cp_idle=6ms draws=176507(4305/f) ... pm4=48.9ms (prim=1.6 tex=3.1 rt=0.7 pipe=0.7 bind=3.8 draw=0.4 res=0.3) def_exec=4.8ms submit=0.1ms pres=7.2ms
+  [15:00:39.260] [port-perf-sys] temp=70.6C(cpu-1-9) freq_mhz=1555/2054/2092 proc_cpu=153.1% | top_threads: GPU Commands (F(1557/R):73.8% ...
+  [15:00:39.260] [port-perf-cp] pm4=48.9ms busy=27.5ms waits=21.4ms[wfn=11.6 wrm_mem=9.7 wrm_reg=0.0] wrm=558/f spun=1/f iters=18719/f | issue=27.0 swap=7.7 pres=7.2 def_exec=4.8 intr=0.1(#3/f) pbe=0.0 rest=4.3
+  [15:00:39.679] [port-perf-present] win=2049ms refresh=42 mode[ui=42 guest=0 none=0] refr_impl=7.4ms | paint_ui=22(50.2ms) paint_guest=0(0.0ms) paint_max=100.0ms | await=0.0 acq=0.0 submit=0.0 qpres=0.1 | req_lat=64.8ms(#22)
+  --- 0.1c Bridge Combat ---
+  [15:01:31.761] [port-perf] frames=31 p50=66.8ms p90=67.4ms p99=83.2ms max=83.7ms gpu=65.7ms(span=65.7ms #31) cp_idle=5ms draws=149403(4819/f) ... pm4=65.9ms (prim=2.3 tex=4.0 rt=0.9 pipe=0.8 bind=6.0 draw=0.5 res=0.4) def_exec=6.4ms submit=0.1ms pres=9.9ms
+  [15:01:31.780] [port-perf-cp] pm4=65.9ms busy=37.4ms waits=28.5ms[wfn=18.5 wrm_mem=10.0 wrm_reg=0.0] wrm=548/f spun=1/f iters=18753/f | issue=38.9 swap=10.6 pres=9.9 def_exec=6.4 intr=0.1(#3/f) pbe=0.0 rest=6.3
+  [15:01:32.354] [port-perf-present] win=2021ms refresh=31 mode[ui=31 guest=0 none=0] refr_impl=9.7ms | paint_ui=16(67.5ms) paint_guest=0(0.0ms) paint_max=134.7ms | await=0.0 acq=0.0 submit=0.0 qpres=0.1 | req_lat=91.8ms(#16)
+  ```
+- **Result (segment medians from `thor_log.py`; paint values are per paint = `paint_ui ms × refresh / paint count`):**
+
+  | Segment | d/f | p50 | gpu | CP busy | wfn | wrm_mem | guest refresh/s | presents/s | ms per paint | req_lat |
+  | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+  | 0.1a cutscene | ~1,900 | 50.2 | 51.5 | 16.5–20.5 | 28.0 | 9.6 | 19.8 | 9.9 | 101.8 | 85.6 |
+  | 0.1b bridge idle | 4,305 | 50.0 | 48.6 | 27.5–29.0 | 11.6 | 9.7 | 20.3 | 10.4 | 95.9 | 65.4 |
+  | 0.1c bridge combat | 4,560–4,950 | 66.5 | 62.3 | 33.0–39.6 | 18.5 | 10.0 | 15.6 | 7.8 | 127.6 | 87.4 |
+  | Attract #2 | ~15,085 | 99.3 | 93.4 | 70.1 | — | — | 10.8 | 5.9 | 169.2 | 111.1 |
+  | Menus (reference) | 2 | 33.2 | 4.1 | 5.0 | — | — | ~30 | ~59.5 | 16.8 | ~9 |
+
+  - `rest` (untimed CP remainder) is now only 2.3–6.3 ms. `wrm_mem` is one spinning `WAIT_REG_MEM` per frame (`spun=1/f`, ~18,700 `sched_yield` iterations, ~10 ms).
+  - Every 3D segment: `mode[ui=N guest=0]`, so painting is on the UI thread; `await`, `acq`, `submit`, `qpres` total ≤ 0.2 ms per paint. In menus each paint is 16.8 ms (vsync).
+- **Verdict:**
+  1. **Confirmed (H-P3):** painting runs on the UI thread in every segment (`guest=0`). Swapchain acquire and present cost ≈ 0 in 3D.
+  2. **H-C1 split by scene:** rejected for the cutscene (busy 16.5–20.5 ms) and bridge idle (27.5–29.0 ms, under the 30 ms trigger for Run 104). **Holds for combat** (busy 33–40 ms > 33 ms budget). GPU span is still ≈ frame time in all three, so the GPU stays the primary limit.
+  3. **Measured (counter):** in 3D the UI thread calls `PaintAndPresent` about half as often as the guest refreshes its output (idle 10.4/s vs 20.3/s; combat 7.8/s vs 15.6/s). Each paint takes ≈ 2 guest frames (96 ms at 50 ms frames, 128 ms at 66 ms).
+  4. **New hypothesis H-PR1:** the on-screen frame rate in 3D is half the guest frame rate (~10 FPS in bridge idle). The ~100 ms per paint is spent inside `VulkanPresenter::PaintAndPresentImpl` outside the four timed calls, plausibly blocked on GPU work queued behind guest frames, because it scales with GPU frame time. **Measurement:** user visual check, plus finer timers inside `PaintAndPresentImpl` (Run 103(a) part 3, card T-003).
 
 ---
 
