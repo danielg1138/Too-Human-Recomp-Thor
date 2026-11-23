@@ -89,3 +89,12 @@ Idle/combat: `up#` and `up` KB per frame vs the `shm_up` render-pass end counts 
 - Files changed:
 - Commands run + last lines of output:
 - Anything unexpected:
+
+### Filled in (Claude Code, 2026-11-22)
+- Files changed: new `src/graphics/port_upload_stats.h`; `src/graphics/shared_memory.cpp` (stats definitions, caller tag, `PortUpFrameDeltas`, `PortPerfLogUploads`, `RequestRanges` call/ensure/lock timers, `MakeRangeValid` lock + watch timers); `src/graphics/vulkan/shared_memory.cpp` (`UploadRanges` wall + thread CPU, pool/copy/valid); `src/graphics/primitive_processor.cpp` (conversion count/indices/time, cache hits, index caller tag); caller tags in `vulkan/command_processor.cpp` (vertex, memexport ×2), `pipeline/texture/cache.cpp` (×2), `vulkan/render_target_cache.cpp` (resolve); `src/graphics/command_processor.cpp` (per-frame deltas, `[port-spike]` fields, window call, build tag).
+- Build: Android `rexruntime rexgpu-xenos` links with no errors; `strings | grep -c` = 3.
+- Notes: `valid` (MakeRangeValid inside UploadRanges) includes its own lock wait and `watch`. `lockw` totals both lock sites. `if (!RequestRange(...))` call sites became a tagged call into a local bool, then the same `if`. Not yet run on the device.
+- Unexpected: none. SDK commit `70d8074`.
+
+## Review
+APPROVED. Matches the card; instrumentation only. Deploy and smoke check are Run 103t.

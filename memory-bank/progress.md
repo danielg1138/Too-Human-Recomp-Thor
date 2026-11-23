@@ -38,3 +38,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | Run 103r | Deployed + benchmark (`toohuman_021.log`), lock wait gone, idle 67 ms frames 12% → 3% | `run-103r` (both repos) |
 | T-007 | Per-frame GPU time on spike frames (`[port-spike-gpu]`, `[port-perf-gpuf]`) + render-pass ends by call site (`[port-perf-rpend]`), tag `R103s-gpuframe` | SDK `ad7e186` |
 | Run 103s | Deployed + benchmark (`toohuman_022.log`), H-PC1 rejected, top rp-end site `shm_up`, menu stutter located | `run-103s` (both repos) |
+| T-008 | Shared-memory upload + index-conversion counters (`[port-perf-up]`, new `[port-spike]` fields), tag `R103t-upload` | SDK `70d8074` |
