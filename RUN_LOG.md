@@ -38,6 +38,7 @@ Every run strictly adheres to:
 | **103p** | Performance, visually invariant (`R103p-paintfix`, SDK `7190b4a`, T-004): keep the swapchain paint pipeline between paints (H-PR1a), cvar `vulkan_present_keep_swapchain_pipeline` | `toohuman_018.log`: `0.1a` cutscene (1,540–2,310 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,380–4,890 d/f) | `0.1b` 50.0 ms (gpu 48.3) · `0.1c` 66.5 ms (gpu 61.0); p50 unchanged | **Paints keep up with guest frames** (idle 80 paints / 40 refreshes per 2 s, was 21 / 42); `imgwait#0`; paint 96 → 25 ms. **New:** CP `submit` 0.1 → 13.4 ms, `pres` 6.8 → 19.9 ms; idle 67 ms frames 3% → 13%, >100 ms 0 → 7 | **H-PR1a confirmed; user: "notably smoother", ~20 FPS, with hitching every few seconds.** New hypothesis H-PR2: queue-lock contention during a blocking present. |
 | **103q** | Instrumentation only (`R103q-qlock`, SDK `36ddc5a`, T-005): queue-lock wait vs Vulkan call at the CP submit, refresher submit, UI submit and UI present (`[port-perf-qlock]`, `qlock[]` in `[port-perf-cp]`), queue layout (`[port-perf-qinfo]`) | `toohuman_019.log`: `0.1a` cutscene (1,680–2,330 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,460–4,840 d/f); pause unusable (device slept, lid switch) | `0.1b` 49.9 ms (gpu 47.3) · `0.1c` 66.5 ms (gpu 62.8); matches 103p | **CP vkQueueSubmit is ~all queue-lock wait:** `sub_wait` 12.5 of `submit` 12.6 ms (idle), 15.1 of 15.3 (combat), 33.1 of 33.2 (cutscene); `sub_call` 0.1. UI present `wait=0.0`, `call` 33–57 ms per refresh. `shared_queue=1`; family 0 `avail=3 enabled=1`. Refresher fence submit `wait=0.0` | **H-PR2 confirmed** (CP submit waits on the lock held through vkQueuePresentKHR); H-PR2b rejected. Next: T-006 present from a second queue (own run). |
 | **103r** | Performance, visually invariant (`R103r-presentq`, SDK `0f8084b`, T-006): present from a second graphics-family queue (H-PR2 fix), cvar `vulkan_separate_present_queue` | `toohuman_021.log`: `0.1a` cutscene (1,430–2,250 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,490–4,920 d/f) | `0.1b` 49.9 ms (gpu 48.1) · `0.1c` 66.4 ms (gpu 62.1); p50 unchanged | **CP lock wait gone:** `sub_wait` 11.9 → 0.0 (idle), 10.7 → 0.0 (combat), 30.1 → 0.0 (cutscene); `sub_call` 0.1 unchanged. CP `pres` 18.9 → 7.1, busy 43.2 → 27.7 (idle). Idle 67 ms frames 12% → 3%, >100 ms 10 → 1 frames. Paints = guest frames (42 / 41 per 2 s) | **Fix confirmed; H-PR2c rejected.** User: "maybe somewhat better", still a hitch every few seconds. New hypothesis H-PC1: residual 67 ms frames (GPU span ~48 ms right under the 50 ms budget). |
+| **103s** | Instrumentation only (`R103s-gpuframe`, SDK `ad7e186`, T-007): per-frame GPU time (`[port-spike-gpu]`, `[port-perf-gpuf]`) + render-pass ends by call site (`[port-perf-rpend]`) | `toohuman_022.log`: `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,050–4,880 d/f), attract → main menu; cutscene from a different start point (~2,700 d/f, not compared) | `0.1b` 49.8 ms (gpu 48.1) · `0.1c` 66.7 ms (gpu 62.6); idle histogram matches 103r | **Idle 67 ms frames: GPU 48.7 ms vs 48.2 on normal frames, GPU idle gap ~1 ms on both.** Top render-pass end site: `shm_up` (UploadRanges), 38 of 82/f idle, 55 of 107/f combat. Menu stutter: frames 566–882 ms with GPU idle; CP `bind` 225 + `prim` 154 ms/frame | **H-PC1 and H-PC1b rejected** (the idle hitch isn't per-frame GPU time or a late submit); H-PC1c (vblank phase) is what's left. **103(b) done.** Attract → menu stutter located: CP-side, same signature as H-P2'. |
 
 ---
 
@@ -988,6 +989,87 @@ Every run strictly adheres to:
   6. **User side observations (logged as open items, not part of this run):**
      - **(a) Silicon Knights logo video chugs.** Measured in this log: video frames (`draws=2`) at 22:25:56–22:26:08 take 115–370 ms each (`[port-spike]`), with GPU ~4 ms and `io_reads` 0–12 per frame. Hypothesis: guest-side movie decode or file I/O, not the GPU. Related history: Run 101's logo #2 file-swap disproof (F4).
      - **(b) Stutter from the Yggdrasil attract screen to the main menu, ~5 s after pressing Start.** Not located in this log yet: the menu at 22:26:21 runs at a steady 16.5 ms, and no pipelines were created between 22:25:42 and 22:26:35. Needs a timestamp from the user in a later run.
+
+---
+
+### Run 103s: Per-Frame GPU Time & Render-Pass Ends by Call Site (`R103s-gpuframe`)
+- **Context:** card T-007 (`tasks/done/T-007-gpu-per-frame-and-rp-end-sites.md`). Instrumentation only. SDK `ad7e186`. Deployed 2026-11-22 22:47 (jniLibs, install copy and APK libs checked with `cmp`).
+- **Hypotheses tested:**
+  - *H-PC1:* the residual idle 67 ms frames (Run 103r, ~1 per 1.7 s) are frames whose GPU time goes over the 50 ms budget. *H-PC1b:* GPU time is normal but the submission reaches the GPU late (idle gap before the frame). *H-PC1c:* neither; vblank/interrupt phase.
+  - *Run 103(b):* which call sites cause the forced render-pass ends.
+- **Smoke check (`toohuman_022.log`, menus, verbatim, prefix trimmed):**
+  ```text
+  [22:47:55.842] [port-build] build_tag=R103s-gpuframe date=Nov 22 2026 time=22:45:56
+  [22:50:46.793] [port-perf-gpuf] frames=62 unmarked=0 | gpu<=34=62 <=45=0 <=48=0 <=50=0 <=55=0 <=67=0 >67=0 | dt<=55 n=62 gpu=4.1 max=4.2 prev=4.1 gap=28.2 | ... | spike_lines=0 suppressed=0
+  [22:50:46.793] [port-perf-rpend] sum=4.0/f | shm_up=2.0 tex_load=0.0 ... dump=1.0 ... rt_bar=0.0 rt_chg=1.0 oth=0.0
+  [22:50:46.815] [port-perf-vk] rp_beg=4 rp_end=4[barr=3 chg=1 oth=0] ...
+  [22:50:48.063] [port-spike-gpu] frame=282 dt=282.8ms | gpu[-2]=4.0 gpu[-1]=4.1 gpu[0]=4.0ms | gap[-1]=29.5 gap[0]=278.9ms | f0: rp=2.0 xfer=1.4 dump=0.6 cpy=0.5 tex=0.2 subs=11
+  ```
+  - `[port-perf-gpuf]` GPU per frame (4.1) equals `[port-perf] gpu=4.1ms`; `unmarked=0`. Site total equals `rp_end`; `oth=0.0`. No `Failed to open`, `VK_ERROR` or device-lost lines.
+- **Benchmark (user, 2026-11-22):** the user skipped ahead by accident and waited on the attract screen for the cutscene to replay. Cutscene the second half of 22:53, *from a different start point* (22:53:23–22:53:45, ~2,700 d/f; Run 103r's was 1,430–2,250), so it is not compared. Skipped back to attract at 22:54; pressed Start right at 22:55 to capture the menu stutter; bridge idle 22:56; combat 22:57; paused 22:58. Segments in the log: idle 22:56:17–22:57:03 (24 windows, 4,305 d/f), combat 22:57:05–22:58:02 (29 windows, 4,050–4,880 d/f), pause from 22:58:04 (4,580 d/f).
+- **Scene match vs Run 103r:** idle 4,305 d/f in both; p50 49.8 vs 49.9, gpu 48.1 vs 48.1. Idle histogram (985 frames) 10% / 87% / 3% / 0 / 0 for ≤34 / ≤50 / ≤67 / ≤100 / >100 ms, the same as Run 103r (10% / 87% / 3% / 1 frame / 0). Combat 22:57:25 p50 66.7 / gpu 62.6 (103r 22:28:31: 66.4 / 62.1). Comparable.
+- **Measurement (`toohuman_022.log`, verbatim, level/thread prefix trimmed; `[port-perf]` cut after `pres=`, `top_rp` cut):**
+  ```text
+  --- 0.1b Bridge Idle ---
+  [22:56:45.496] [port-perf] frames=41 p50=49.8ms p90=50.6ms p99=51.0ms max=67.5ms gpu=48.1ms(span=48.1ms #41) cp_idle=5ms draws=176505(4305/f) res=779 sub=41(1.0/f) ... pm4=48.7ms (prim=2.0 tex=3.1 rt=0.7 pipe=0.6 bind=3.9 draw=0.4 res=0.3) def_exec=4.9ms submit=0.1ms pres=7.3ms
+  [22:56:45.496] [port-perf-gpuf] frames=41 unmarked=0 | gpu<=34=0 <=45=0 <=48=12 <=50=29 <=55=0 <=67=0 >67=0 | dt<=55 n=40 gpu=48.1 max=48.8 prev=48.1 gap=0.7 | dt55-75 n=1 gpu=49.0 max=49.0 prev=48.2 gap=0.7 | dt>75 n=0 gpu=0.0 max=0.0 prev=0.0 gap=0.0 | spike_lines=1 suppressed=0
+  [22:56:45.496] [port-perf-rpend] sum=81.0/f | shm_up=37.0 tex_load=4.0 tex_bsub=0.0 res_cpy=0.0 res_clr=0.0 xfer_dst=1.0 dump=16.0 dma_idx=0.0 memexp=0.0 rb_res=0.0 swap=0.0 occl=0.0 end_sub=0.0 prim_bsub=0.0 rt_bar=13.0 rt_chg=10.0 oth=0.0
+  [22:56:45.516] [port-perf-vk] rp_beg=80 rp_end=80[barr=70 chg=10 oth=0] bar=188 disp=57[dump=19 cpy=19 clr=0 tex=17 swp=1 oth=1] draw=4334 copy=60 res_direct/fall=0/19
+  [22:56:45.516] [port-perf-barr] ends=70[force=57 unforced=13] targets: rt=27 tex=8 shmem=42 edram=17 oth=4
+  [22:56:45.496] [port-perf-gpu-passes] rp=38.00ms(#77) dump=1.96ms(#17) cpy=1.53ms(#17) clr=0.00ms(#0) tex=1.79ms(#14) swp=0.00ms(#0) oth=0.11ms(#1) | top_rp: rt[0x0C84000 b=0 p=8 2x d=0 fmt=3]:27.69ms(26p/3231d) xfer:7.43ms(23p/983d) ...
+  [22:56:17.566] [port-spike-gpu] frame=9139 dt=67.1ms | gpu[-2]=48.2 gpu[-1]=49.2 gpu[0]=49.7ms | gap[-1]=1.3 gap[0]=0.2ms | f0: rp=38.9 xfer=7.6 dump=1.9 cpy=1.5 tex=1.8 subs=128
+  [22:56:31.751] [port-spike-gpu] frame=9429 dt=66.7ms | gpu[-2]=48.2 gpu[-1]=48.2 gpu[0]=47.6ms | gap[-1]=0.8 gap[0]=0.8ms | f0: rp=38.0 xfer=7.4 dump=1.9 cpy=1.5 tex=1.7 subs=128
+  [22:57:01.691] [port-spike-gpu] frame=10042 dt=67.0ms | gpu[-2]=48.1 gpu[-1]=48.3 gpu[0]=48.5ms | gap[-1]=0.9 gap[0]=0.6ms | f0: rp=38.7 xfer=7.4 dump=1.9 cpy=1.5 tex=1.8 subs=128
+  --- 0.1c Bridge Combat ---
+  [22:57:25.771] [port-perf] frames=32 p50=66.7ms p90=67.5ms p99=67.9ms max=83.4ms gpu=62.6ms(span=62.6ms #32) cp_idle=7ms draws=153895(4809/f) res=695 sub=32(1.0/f) ... pm4=63.1ms (prim=2.9 tex=4.0 rt=0.9 pipe=0.8 bind=6.4 draw=0.5 res=0.4) def_exec=6.9ms submit=0.1ms pres=10.6ms
+  [22:57:25.771] [port-perf-gpuf] frames=32 unmarked=0 | gpu<=34=0 <=45=0 <=48=0 <=50=0 <=55=0 <=67=32 >67=0 | dt<=55 n=8 gpu=62.3 max=64.0 prev=62.5 gap=0.7 | dt55-75 n=23 gpu=62.6 max=65.0 prev=62.5 gap=0.7 | dt>75 n=1 gpu=64.1 max=64.1 prev=64.2 gap=0.9 | spike_lines=10 suppressed=14
+  [22:57:25.771] [port-perf-rpend] sum=129.3/f | shm_up=75.5 tex_load=6.5 tex_bsub=0.0 res_cpy=0.0 res_clr=0.0 xfer_dst=1.0 dump=18.7 dma_idx=0.0 memexp=0.0 rb_res=0.0 swap=0.0 occl=0.0 end_sub=0.0 prim_bsub=0.0 rt_bar=17.3 rt_chg=10.2 oth=0.0
+  [22:57:25.791] [port-perf-vk] rp_beg=129 rp_end=129[barr=119 chg=10 oth=0] bar=290 disp=65[dump=21 cpy=21 clr=0 tex=19 swp=1 oth=1] draw=4851 copy=106 res_direct/fall=0/21
+  [22:57:25.771] [port-perf-gpu-passes] rp=44.26ms(#105) dump=1.13ms(#8) cpy=0.75ms(#8) ... | top_rp: rt[0x0C84000 b=0 p=8 2x d=0 fmt=3]:36.39ms(55p/3403d) xfer:6.48ms(19p/976d) ...
+  [22:57:05.565] [port-spike-gpu] frame=10117 dt=150.3ms | gpu[-2]=49.6 gpu[-1]=49.4 gpu[0]=50.2ms | gap[-1]=37.1 gap[0]=98.5ms | f0: rp=40.1 xfer=7.3 dump=1.9 cpy=1.5 tex=1.7 subs=128
+  --- Attract -> main menu (Start pressed ~22:55:00) ---
+  [22:55:04.996] [port-spike] frame=7141 dt=881.6ms draws=1812 pso_new=0 interp=8 susp=0 io_reads=8(2KB)
+  [22:55:06.229] [port-perf] frames=3 p50=617.2ms p90=617.2ms p99=617.2ms max=881.6ms gpu=47.6ms(span=47.6ms #3) cp_idle=0ms draws=5144(1714/f) res=87 sub=3(1.0/f) ... pm4=666.1ms (prim=153.9 tex=38.5 rt=0.5 pipe=0.3 bind=224.8 draw=0.2 res=81.0) def_exec=3.3ms submit=0.1ms pres=5.9ms
+  [22:55:06.229] [port-perf-gpuf] frames=3 unmarked=0 | ... | dt>75 n=3 gpu=47.6 max=55.8 prev=41.1 gap=663.2 | spike_lines=3 suppressed=0
+  [22:55:06.249] [port-perf-sys] temp=73.8C(cpu-1-9) freq_mhz=1555/2054/1843 proc_cpu=63.4% | top_threads: GPU Commands (F(2248/R):24.1% XThread48ECECB0(4240/S):21.3% SDLActivity(2129/S):4.7% ...
+  [22:55:06.250] [port-perf-cp] pm4=666.1ms busy=512.9ms waits=153.2ms[wfn=0.0 wrm_mem=153.2 wrm_reg=0.0] wrm=206/f spun=1/f iters=278436/f | issue=501.2 swap=47.9 pres=5.9 def_exec=3.3 intr=0.0(#3/f) pbe=0.0 rest=-36.2 | ...
+  [22:55:07.183] [port-spike] frame=7149 dt=149.2ms draws=1682 pso_new=0 interp=9 susp=0 io_reads=9(1152KB)
+  ```
+- **Result A (per-frame GPU time, `[port-perf-gpuf]` summed over the segment):**
+
+  | Segment | frames | frame-time band | n | GPU, own frame (mean / max) | GPU, frame −1 | GPU idle gap before the frame |
+  | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+  | Idle | 984 | ≤55 ms | 956 | 48.2 / 52.3 | 48.2 | 0.7 |
+  | Idle | | 55–75 ms (the hitch) | 28 | 48.7 / 51.3 | 47.6 | 2.1 |
+  | Combat | 1,009 | ≤55 ms | 616 | 53.6 / 65.8 | 53.6 | 0.8 |
+  | Combat | | 55–75 ms | 360 | 59.6 / 67.5 | 59.7 | 0.8 |
+  | Combat | | >75 ms | 33 | 58.3 / 64.1 | 57.3 | 55.4 |
+  | Cutscene (other scene) | 511 | >75 ms | 15 | 40.2 / 49.4 | 38.3 | 135.7 |
+
+  - Idle GPU-time histogram: 1 frame ≤45, 306 ≤48, 667 ≤50, **10 at 50–55 ms**, none above 55. All 24 idle `[port-spike-gpu]` lines show `gpu[0]` 47.6–49.7 ms, `gpu[-1]` 47.7–49.2, `gpu[-2]` 47.4–48.5, `gap[0]` 0.2–1.3 ms.
+  - The GPU is busy ~49 of every 50 ms in idle (GPU time 48.2 + gap 0.7), so there is about 1 ms of slack per frame.
+- **Result B (render-pass ends by call site, mean per frame over the segment):**
+
+  | Segment | total | `shm_up` | `dump` | `rt_bar` | `rt_chg` | `tex_load` | `xfer_dst` | others |
+  | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+  | Idle | 81.8 | **37.8 (46%)** | 16.0 | 13.0 | 10.0 | 4.0 | 1.0 | 0 |
+  | Combat | 107.4 | **54.5 (51%)** | 18.7 | 16.6 | 10.1 | 6.6 | 1.0 | 0 |
+  | Pause | 105.0 | **61.1 (58%)** | 16.0 | 13.1 | 9.9 | 3.9 | 1.0 | 0 |
+  | Attract | 86.5 | 36.1 | 21.9 | 10.4 | 14.5 | 3.6 | 0 | 0 |
+  | Cutscene (other scene) | 63.1 | 11.6 | 18.5 | 14.6 | 13.8 | 3.8 | 0.8 | 0 |
+
+  - Cross-check: over each segment the site total is within +0.5% of `[port-perf-vk] rp_end` (idle 80,548 vs 80,113; whole run +0.6%). `oth` is 0.0 in all 232 windows. The small difference comes from `rp_end` being counted at command-buffer replay (`deferred_command_buffer.cpp:263/306`) and truncated per frame, while the sites are counted at record time. Single windows at scene transitions differ by up to a few ends per frame for the same reason.
+  - `shm_up` = `VulkanSharedMemory::UploadRanges` (`shared_memory.cpp:283`). In combat the main 2x RT `0x0C84000` runs in 55 passes for 36.4 ms, vs 26 passes for 27.7 ms in idle (Run 102 saw the same 30 → 62 doubling).
+- **Verdict:**
+  1. **H-PC1 rejected (counter):** the idle 67 ms frames don't have unusual GPU time. Own frame 48.7 vs 48.2 ms, frame −1 47.6 vs 48.2. All 24 spike frames are under 50 ms, and 10 frames at 50–55 ms did *not* slip.
+  2. **H-PC1b rejected (counter):** the GPU idle gap before a hitch frame is 0.2–1.3 ms, the same as normal frames (0.7). The submission doesn't arrive late.
+  3. **What's left: H-PC1c** (vblank/interrupt phase). With the GPU busy ~49 of every 50 ms, there is ~1 ms of slack, so small timing shifts outside GPU duration could push a swap past a vblank. Not measured. **Measurement:** time each guest VdSwap and GPU completion relative to the emulated vblank interrupt (a new card). GPU margin (105/106) would add slack, but it is no longer shown to be the cause of the idle hitch.
+  4. **Combat:** the GPU is over budget on most frames (53.6 / 59.6 ms in the ≤55 / 55–75 bands). The 33 frames over 75 ms are *late submissions* (gap 55.4 ms) with normal GPU time, so the CP/guest side causes them. That's consistent with H-P2' (needs 103(c)). The cutscene's long frames show the same pattern (gap 136 ms), but on a different scene.
+  5. **Run 103(b) done (counter):** `UploadRanges` (`shm_up`) is the top render-pass end site everywhere in 3D: 46% of ends in idle, 51% in combat. Then EDRAM `dump` (16–19), barriers on entering an RT pass (`rt_bar`, 13–17, the "unforced" ends), RT changes (`rt_chg`, 10), texture loads (4–7). **Hypothesis (Run 106 target):** batching or hoisting shared-memory uploads out of the main RT pass removes most of the combat pass doubling (26 → 55 passes, +8.7 ms on `0x0C84000`). Measurement: an A/B in its own run.
+  6. **Attract → main-menu stutter located (Run 103r open item 6b):** 22:55:02.9–22:55:11, right after Start. Six frames of 566–882 ms, then ~30 frames of 130–320 ms. GPU 47.6 ms per frame with a 663 ms idle gap, so the GPU is waiting. The CP thread reports `busy=512.9` ms per frame, mostly `bind` 224.8 + `prim` 153.9 + `res` 81.0 + `tex` 38.5. `pso_new=0`; 0.4–1.5 MB of file reads per frame in the 130–320 ms tail. The `GPU Commands` thread is only 24.1% CPU in that window. **Hypothesis:** the CP is blocked, not computing, inside shared-memory binding and primitive processing (page/watch handling or waits), the same signature as H-P2'. Measurement: 103(c) upload counters (bytes, calls, time inside UploadRanges and index conversion) on this transition.
+  7. **Logo video chug (Run 103r open item 6a, smoke check):** long video frames have GPU 4–14.5 ms and gaps of 180–279 ms. The GPU is idle there, which supports the guest-side hypothesis. Its own run later.
+  8. **Known limit:** idle spike lines all show `subs=128` (sub-range cap), so the per-pass breakdown is truncated. The frame-level `gpu`/`gap` values are not affected.
+  9. **User observation (2026-11-22):** "huge stutters" going from the attract screen to the main menu (now located, item 6). No other visual notes for this instrumentation-only run. Temperature 70–83.2 °C (combat peak).
 
 ---
 

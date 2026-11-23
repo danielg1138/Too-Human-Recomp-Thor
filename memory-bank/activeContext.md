@@ -1,8 +1,8 @@
 # Active Context (update after every run)
 
 **As of:** 2026-11-22 (Claude Code is the primary agent; the Cline Plan/Act split is optional, see `.clinerules/10-workflow-roles.md`)
-**Last completed run:** Run 103r, present from a second queue on the Thor (`toohuman_021.log`, build `R103r-presentq`, card T-006). See `RUN_LOG.md`.
-**Deployed build:** Android jniLibs and the installed APK match SDK commit `0f8084b` (tag `run-103r`).
+**Last completed run:** Run 103s, per-frame GPU time + render-pass ends by call site (`toohuman_022.log`, build `R103s-gpuframe`, card T-007). See `RUN_LOG.md`.
+**Deployed build:** Android jniLibs and the installed APK match SDK commit `ad7e186` (tag `run-103s`).
 
 ## Where we are
 Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a matches Run 102):
@@ -18,15 +18,18 @@ Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a m
 - **H-PR1 fixed (Run 103p, confirmed):** the per-paint GPU wait was the swapchain-pipeline branch (`swapchain_format` was never stored). With T-004 every guest frame reaches the screen (idle ~20/s, was ~10). User: "notably smoother", ~20 FPS, but hitching every few seconds.
 - **H-PR2 confirmed (Run 103q) and fixed (Run 103r, T-006):** present and graphics shared one queue mutex, and the CP's vkQueueSubmit waited 12–33 ms per frame behind a vsync-blocked vkQueuePresentKHR. Presenting on a second family-0 queue (cvar `vulkan_separate_present_queue`, default on) makes `sub_wait` 0.0. CP `pres` 18.9 → 7.1 and busy 43 → 28 ms (idle). Idle 67 ms frames 12% → 3%, >100 ms 10 → 1. The UI now paints once per guest frame; `req_lat` +10 ms.
 - **User (Run 103r):** "maybe somewhat better", but still a hitch every few seconds.
-- **Hypothesis H-PC1 (new):** the remaining idle hitch is the isolated 67 ms guest frame (~1 per 1.7 s; `[port-spike] dt=67.x`, no I/O or pipeline creation). Idle GPU span 48 ms sits right under the 50 ms 3-vblank budget. Measurement: per-frame GPU time on 67 ms frames vs 50 ms frames.
+- **H-PC1 and H-PC1b rejected (Run 103s):** idle 67 ms frames have normal GPU time (48.7 vs 48.2 ms; all 24 spike frames < 50 ms) and normal GPU idle gap (0.2–1.3 ms). The GPU is busy ~49 of every 50 ms (~1 ms slack). **What's left: H-PC1c**, vblank/interrupt phase. Measurement: VdSwap and GPU-completion times relative to the emulated vblank (new card).
+- **Run 103(b) done (Run 103s):** top render-pass end site is `shm_up` (`VulkanSharedMemory::UploadRanges`): 38 of 82 ends/frame idle, 55 of 107 combat. Then `dump` 16–19, `rt_bar` 13–17, `rt_chg` 10, `tex_load` 4–7. Hypothesis (Run 106 target): moving uploads out of the main RT pass removes the combat pass doubling (`0x0C84000` 26 → 55 passes, 27.7 → 36.4 ms).
+- **Combat long frames (>75 ms) are late submissions** (GPU gap 55 ms, GPU time normal), so CP/guest side, consistent with H-P2'.
+- **Attract → main-menu stutter located (Run 103s):** 22:55:02–22:55:11 after Start. Frames 566–882 ms, GPU idle (gap 663 ms), CP `bind` 225 + `prim` 154 + `res` 81 ms/frame, but the CP thread is only 24% CPU. Hypothesis: the CP is blocked inside shared-memory bind / primitive processing (same signature as H-P2'). Needs 103(c).
 - **Hypothesis H-P2':** combat spikes of 184–400 ms come from CP-side processing of newly streamed geometry. Needs 103(c).
 - 30 FPS needs GPU ≤30 ms: −18 ms idle, −30 to −34 ms combat. H-PR1 has to be fixed for any GPU win to reach the screen.
 
 ## Next step
-1. **Card for H-PC1 + Run 103(b) (instrumentation only):** add per-frame GPU time to `[port-spike]` (or a GPU-time histogram) to test H-PC1, and forced render-pass ends by call site. Every 3D segment is GPU-limited now (CP busy 17 / 28 / 38 ms in cutscene / idle / combat, under the 30 ms trigger except combat).
-2. Then the rest of Run 103: (c) upload counters, (d) `xfer` breakdown. (e) is done. After that, 105 (`xfer`) / 106 (render passes) for GPU margin; 30 FPS needs GPU ≤ 30 ms (−18 ms idle, −32 ms combat).
+1. **Run 103(c) upload counters (instrumentation only):** bytes, calls and time inside `UploadRanges` and primitive index conversion per frame, plus time blocked vs on-CPU. It now has three targets: the attract → menu stutter, combat late-submit spikes (H-P2'), and the top render-pass end site (`shm_up`). Capture the attract → menu transition again in that run.
+2. H-PC1c card (vblank-relative timing of VdSwap / GPU completion) for the idle hitch. Then (d) `xfer` breakdown. After that, 105 (`xfer`) / 106 (render passes, start with `shm_up`) for GPU margin; 30 FPS needs GPU ≤ 30 ms (−18 ms idle, −32 ms combat).
 3. Persisted `VkPipelineCache` (boot/first-use stutter) deferred to Run 107 as its own run; needs a pipeline-creation counter first (Rule 2).
-4. Later, separate runs (user-requested, 2026-11-22): Silicon Knights logo video chug (frames 115–370 ms, GPU ~4 ms; Hypothesis: guest decode or I/O) and the attract → main menu stutter (not yet located in a log; ask for a timestamp). See Run 103r verdict 6.
+4. Later, separate run (user-requested, 2026-11-22): Silicon Knights logo video chug (frames 115–370 ms, GPU ~4 ms with a 180–280 ms idle gap in Run 103s; Hypothesis: guest decode or I/O). The attract → menu stutter is located (Run 103s verdict 6) and rides on 103(c).
 
 ## Open items / known issues
 - **Thor lid sensor:** in Run 103q the device slept mid-run with `reason=lid_switch` / `SW_LID -> CLOSED` (logcat) while the user was pausing. The screen went black, and the game kept running headless with no surface. If it repeats, check the clamshell and any magnet nearby (case or controller). After a wake, check that the swapchain is recreated (not yet tested).

@@ -5,7 +5,7 @@
 |---|---|
 | M0 measurement foundation (histogram, spike log, GPU validation, per-pass timing, system sampler) | ✅ Done (Run 102 build `M0-telemetry-v2`) |
 | M1 attribution | ✅ Done, re-audited 2026-11-09 |
-| Run 103 instrumentation | 🟡 (a) done: CP split + presenter timers (Run 103a, `run-103`), paint-path timers located H-PR1 (Run 103a-3, `run-103a3`); (e) answered; H-PR1 fixed by T-004 (Run 103p, `run-103p`); H-PR2 confirmed by T-005 (Run 103q, `run-103q`) and fixed by T-006 (Run 103r, `run-103r`); H-PC1 GPU-per-frame + (b) next, then (c), (d) |
+| Run 103 instrumentation | 🟡 (a) done: CP split + presenter timers (Run 103a, `run-103`), paint-path timers located H-PR1 (Run 103a-3, `run-103a3`); (e) answered; H-PR1 fixed by T-004 (Run 103p, `run-103p`); H-PR2 confirmed by T-005 (Run 103q, `run-103q`) and fixed by T-006 (Run 103r, `run-103r`); H-PC1/H-PC1b rejected and (b) done by T-007 (Run 103s, `run-103s`); (c) next, then H-PC1c, (d) |
 | 104 CP cost reduction (only if CP busy >30 ms) | Pending 103 |
 | 105 `xfer` reduction | Pending 103 |
 | 106 render-pass splits (coalescing A/B, then top forced-end call site) | Pending 103 |
@@ -37,3 +37,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-006 | Present from a second graphics-family queue (H-PR2 fix), cvar `vulkan_separate_present_queue`, tag `R103r-presentq` | SDK `0f8084b` |
 | Run 103r | Deployed + benchmark (`toohuman_021.log`), lock wait gone, idle 67 ms frames 12% → 3% | `run-103r` (both repos) |
 | T-007 | Per-frame GPU time on spike frames (`[port-spike-gpu]`, `[port-perf-gpuf]`) + render-pass ends by call site (`[port-perf-rpend]`), tag `R103s-gpuframe` | SDK `ad7e186` |
+| Run 103s | Deployed + benchmark (`toohuman_022.log`), H-PC1 rejected, top rp-end site `shm_up`, menu stutter located | `run-103s` (both repos) |
