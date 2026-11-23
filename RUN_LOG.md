@@ -37,6 +37,7 @@ Every run strictly adheres to:
 | **103a-3** | Instrumentation only (`R103-paint`, SDK `1a25f8d`): `[port-perf-paint]` segment timers inside `PaintAndPresentImpl` (T-003) | `toohuman_017.log`: `0.1a` cutscene (1,536–2,274 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,450–4,850 d/f) | `0.1a` 49.9–50.6 ms · `0.1b` 49.9 ms (gpu 47.9) · `0.1c` 50.3–66.7 ms (gpu 57–63); matches 103a | **Each paint waits on the GPU in `imgwait`: 87.7–90.7 of 94.3–97.5 ms (idle), 101–119 of 110–126 ms (combat), once per paint; UI-thread CPU only 6.2–6.8 ms** | **Measured:** H-PR1's ~96 ms per paint is a GPU-completion wait in an image-replace branch. **Hypothesis H-PR1a:** `swapchain_format` is never assigned, so the final-effect pipeline is destroyed and recreated every paint after waiting for the previous paint. Next: T-004 one-line fix (own run). |
 | **103p** | Performance, visually invariant (`R103p-paintfix`, SDK `7190b4a`, T-004): keep the swapchain paint pipeline between paints (H-PR1a), cvar `vulkan_present_keep_swapchain_pipeline` | `toohuman_018.log`: `0.1a` cutscene (1,540–2,310 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,380–4,890 d/f) | `0.1b` 50.0 ms (gpu 48.3) · `0.1c` 66.5 ms (gpu 61.0); p50 unchanged | **Paints keep up with guest frames** (idle 80 paints / 40 refreshes per 2 s, was 21 / 42); `imgwait#0`; paint 96 → 25 ms. **New:** CP `submit` 0.1 → 13.4 ms, `pres` 6.8 → 19.9 ms; idle 67 ms frames 3% → 13%, >100 ms 0 → 7 | **H-PR1a confirmed; user: "notably smoother", ~20 FPS, with hitching every few seconds.** New hypothesis H-PR2: queue-lock contention during a blocking present. |
 | **103q** | Instrumentation only (`R103q-qlock`, SDK `36ddc5a`, T-005): queue-lock wait vs Vulkan call at the CP submit, refresher submit, UI submit and UI present (`[port-perf-qlock]`, `qlock[]` in `[port-perf-cp]`), queue layout (`[port-perf-qinfo]`) | `toohuman_019.log`: `0.1a` cutscene (1,680–2,330 d/f), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,460–4,840 d/f); pause unusable (device slept, lid switch) | `0.1b` 49.9 ms (gpu 47.3) · `0.1c` 66.5 ms (gpu 62.8); matches 103p | **CP vkQueueSubmit is ~all queue-lock wait:** `sub_wait` 12.5 of `submit` 12.6 ms (idle), 15.1 of 15.3 (combat), 33.1 of 33.2 (cutscene); `sub_call` 0.1. UI present `wait=0.0`, `call` 33–57 ms per refresh. `shared_queue=1`; family 0 `avail=3 enabled=1`. Refresher fence submit `wait=0.0` | **H-PR2 confirmed** (CP submit waits on the lock held through vkQueuePresentKHR); H-PR2b rejected. Next: T-006 present from a second queue (own run). |
+| **103r** | Performance, visually invariant (`R103r-presentq`, SDK `0f8084b`, T-006): present from a second graphics-family queue (H-PR2 fix), cvar `vulkan_separate_present_queue` | `toohuman_021.log`: deployed, smoke check only (menus) | Menus: 16.8 ms per paint, ~60 paints/s | `enabled=2`, `present_queue=1 shared_queue=0`; menus paint normally, no Vulkan errors | **Deployed, smoke check passed.** Awaiting benchmark segments. |
 
 ---
 
@@ -921,6 +922,24 @@ Every run strictly adheres to:
   3. **Hypothesis (not yet proven):** these waits cause the user's hitching, since one wait up to ~70 ms can push a guest frame past one or more vblanks. Measurement: remove the contention (T-006) and compare the idle histogram (67 ms frames 12%, >100 ms 1%) and the user's view.
   4. **Next (T-006, performance, visually invariant, own run):** present from a second queue. Family 0 has `avail=3`, so enable 2 queues there and use queue index 1 for vkQueuePresentKHR. The lock then no longer blocks the CP. Second option, separate run: skip repaints with no new guest frame (UI paints ~2× per guest frame), which halves present lock time.
   5. User visual check: not reported separately for this run (instrumentation only, expected no change).
+
+---
+
+### Run 103r: Present From a Second Queue (`R103r-presentq`)
+- **Context:** card T-006 (`tasks/done/T-006-separate-present-queue.md`). Performance change, visually invariant, behind cvar `vulkan_separate_present_queue` (default on, read at device creation). The T-005 timers are still in. SDK `0f8084b`. Deployed 2026-11-22 22:22 (jniLibs, install copy and APK libs checked with `cmp`). The device `toohuman.toml` doesn't set the cvar, so it is on. `toohuman_020.log` is an unrelated launch between runs.
+- **Hypothesis tested:** removing the shared queue mutex (H-PR2, confirmed in Run 103q) takes CP `sub_wait` to ~0 and `pres` back to ~6–7 ms, and reduces the hitching. Risk H-PR2c: the driver serializes the two queues, moving the wait into `sub_call`.
+- **Smoke check (`toohuman_021.log`, menus only, verbatim, prefix trimmed):**
+  ```text
+  [22:23:01.695] [port-perf-qinfo] family=0 flags=0x9B avail=3 enabled=2
+  [22:23:01.695] [port-perf-qinfo] family=1 flags=0x8 avail=1 enabled=1
+  [22:23:02.211] [port-perf-qinfo] present_family=0 graphics_family=0 present_queue=1 shared_queue=0
+  [22:23:03.714] [port-build] build_tag=R103r-presentq date=Nov 22 2026 time=16:12:20
+  [22:25:49.946] [port-perf-paint] win=2016ms n=120 total=16.8ms cpu=0.4ms max=19.4ms | reset=0.0 acq_blk=16.4 consume=0.0 guest=0.1 (refwait=0.0#0 imgwait=0.0#0) upd=0.0 ui=0.1 tail=0.1 unacct=0.2 | pipe_wait#0 pipe_new#0
+  [22:25:50.523] [port-perf-qlock] win=2017ms refresh=61 | refr#61 wait=0.0 call=0.0 slow#0 max=0.0 | ui_sub#120 wait=0.0 call=0.1 slow#0 max=0.0 | ui_pres#120 wait=0.0 call=0.4 slow#0 max=0.0
+  ```
+  - The second queue is enabled and used for present. Menus paint at 16.8 ms (vsync), the same as Run 103q (`15:57:06`).
+  - No `Failed to open`, `VK_ERROR`, `Failed to present`, device-lost or outdated-surface lines.
+- **Result / Verdict:** pending the benchmark segments (0.1a, 0.1b, 0.1c) and the user's visual check.
 
 ---
 
