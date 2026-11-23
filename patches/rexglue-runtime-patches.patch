@@ -1134,7 +1134,7 @@ index 9ac8d15..1d370b1 100644
        return result;
      }
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..fc26d6a 100644
+index a744375..e164038 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,18 @@
@@ -1177,7 +1177,7 @@ index a744375..fc26d6a 100644
                      "Refresh page-valid state from GPU-written memory at frame end. "
                      "Disable for minor CPU overhead reduction, but may break memory coherency.")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
-@@ -80,12 +95,174 @@ REXCVAR_DEFINE_BOOL(async_shader_compilation, true, "GPU",
+@@ -80,12 +95,175 @@ REXCVAR_DEFINE_BOOL(async_shader_compilation, true, "GPU",
                      "pipelines are being prepared.")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
@@ -1201,6 +1201,7 @@ index a744375..fc26d6a 100644
 +void PortPerfGpuFrameMark(uint64_t frame, float dt_ms);  // T-007
 +void PortPerfLogGpuFrames();                              // T-007
 +void PortPerfLogRpEndSites(float f_count);                // T-007
++void PortLockLogWindow(float f_count);                    // T-009, defined in librexruntime
 +std::atomic<uint64_t> g_port_perf_cp_idle_us{0};
 +std::atomic<uint64_t> g_port_perf_memexport_draws{0};
 +std::atomic<uint64_t> g_port_perf_memexport_full{0};
@@ -1352,7 +1353,7 @@ index a744375..fc26d6a 100644
  ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
    if (value == "fast") {
      return ReadbackResolveMode::kFast;
-@@ -99,6 +276,137 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
+@@ -99,6 +277,137 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
    return ReadbackResolveMode::kDisabled;
  }
  
@@ -1490,15 +1491,15 @@ index a744375..fc26d6a 100644
  }  // namespace
  
  CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
-@@ -116,6 +424,7 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
+@@ -116,6 +425,7 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103t-upload date={} time={}", __DATE__, __TIME__);
++  REXGPU_INFO("[port-build] build_tag=R103u-lockhold date={} time={}", __DATE__, __TIME__);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
    // VdGetCurrentDisplayGamma.
-@@ -211,17 +520,19 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -211,17 +521,19 @@ void CommandProcessor::WorkerThreadMain() {
      }
  
      uint32_t write_ptr_index = write_ptr_index_.load();
@@ -1521,7 +1522,7 @@ index a744375..fc26d6a 100644
            rex::thread::Wait(write_ptr_index_event_.get(), true,
                              std::chrono::milliseconds(wait_time_ms));
          }
-@@ -230,22 +541,34 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -230,22 +542,34 @@ void CommandProcessor::WorkerThreadMain() {
          loop_count++;
          write_ptr_index = write_ptr_index_.load();
        } while (worker_running_ && pending_fns_.empty() &&
@@ -1565,7 +1566,7 @@ index a744375..fc26d6a 100644
      }
  
      // FIXME: We're supposed to process the WAIT_UNTIL register at this point,
-@@ -312,12 +635,16 @@ bool CommandProcessor::SetupContext() {
+@@ -312,12 +636,16 @@ bool CommandProcessor::SetupContext() {
  void CommandProcessor::ShutdownContext() {}
  
  void CommandProcessor::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
@@ -1582,7 +1583,7 @@ index a744375..fc26d6a 100644
    // CP_RB_RPTR_ADDR Ring Buffer Read Pointer Address 0x70C
    // ptr = RB_RPTR_ADDR, pointer to write back the address to.
    read_ptr_writeback_ptr_ = ptr;
-@@ -614,27 +941,36 @@ void CommandProcessor::ReturnFromWait() {}
+@@ -614,27 +942,36 @@ void CommandProcessor::ReturnFromWait() {}
  
  uint32_t CommandProcessor::ExecutePrimaryBuffer(uint32_t read_index, uint32_t write_index) {
    SCOPE_profile_cpu_f("gpu");
@@ -1626,7 +1627,7 @@ index a744375..fc26d6a 100644
  
    // Execute commands!
    memory::RingBuffer reader(memory_->TranslatePhysical(ptr), count * sizeof(uint32_t));
-@@ -643,20 +979,20 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
+@@ -643,20 +980,20 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
      if (!ExecutePacket(&reader)) {
        // Return up a level if we encounter a bad packet.
        REXGPU_ERROR("**** INDIRECT RINGBUFFER: Failed to execute packet.");
@@ -1649,7 +1650,7 @@ index a744375..fc26d6a 100644
        break;
      }
    } while (reader.read_count());
-@@ -674,10 +1010,16 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
+@@ -674,10 +1011,16 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
    }
  
    switch (packet_type) {
@@ -1668,7 +1669,7 @@ index a744375..fc26d6a 100644
      case 0x02:
        return ExecutePacketType2(reader, packet);
      case 0x03:
-@@ -695,9 +1037,14 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
+@@ -695,9 +1038,14 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
  
    uint32_t count = ((packet >> 16) & 0x3FFF) + 1;
    if (reader->read_count() < count * sizeof(uint32_t)) {
@@ -1686,7 +1687,7 @@ index a744375..fc26d6a 100644
    }
  
    uint32_t base_index = (packet & 0x7FFF);
-@@ -714,6 +1061,15 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
+@@ -714,6 +1062,15 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
  bool CommandProcessor::ExecutePacketType1(memory::RingBuffer* reader, uint32_t packet) {
    // Type-1 packet.
    // Contains two registers of data. Type-0 should be more common.
@@ -1702,7 +1703,7 @@ index a744375..fc26d6a 100644
    uint32_t reg_index_1 = packet & 0x7FF;
    uint32_t reg_index_2 = (packet >> 11) & 0x7FF;
    uint32_t reg_data_1 = reader->ReadAndSwap<uint32_t>();
-@@ -736,9 +1092,14 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -736,9 +1093,14 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
    auto data_start_offset = reader->read_offset();
  
    if (reader->read_count() < count * sizeof(uint32_t)) {
@@ -1720,7 +1721,7 @@ index a744375..fc26d6a 100644
    }
  
    // & 1 == predicate - when set, we do bin check to see if we should execute
-@@ -752,6 +1113,16 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -752,6 +1114,16 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      }
    }
  
@@ -1737,7 +1738,7 @@ index a744375..fc26d6a 100644
    bool result = false;
    switch (opcode) {
      case PM4_ME_INIT:
-@@ -760,19 +1131,30 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -760,19 +1132,30 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      case PM4_NOP:
        result = ExecutePacketType3_NOP(reader, packet, count);
        break;
@@ -1772,7 +1773,7 @@ index a744375..fc26d6a 100644
      case PM4_REG_RMW:
        result = ExecutePacketType3_REG_RMW(reader, packet, count);
        break;
-@@ -797,24 +1179,42 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -797,24 +1180,42 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      case PM4_EVENT_WRITE_ZPD:
        result = ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
        break;
@@ -1821,7 +1822,7 @@ index a744375..fc26d6a 100644
      case PM4_IM_LOAD:
        result = ExecutePacketType3_IM_LOAD(reader, packet, count);
        break;
-@@ -881,8 +1281,8 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -881,8 +1282,8 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
  
      default:
        REXGPU_INFO("Unimplemented GPU OPCODE: 0x{:02X}\t\tCOUNT: {}\n", opcode, count);
@@ -1831,7 +1832,7 @@ index a744375..fc26d6a 100644
        break;
    }
  
-@@ -913,9 +1313,15 @@ bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader, uint32
+@@ -913,9 +1314,15 @@ bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader, uint32
  bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader, uint32_t packet,
                                                      uint32_t count) {
    SCOPE_profile_cpu_f("gpu");
@@ -1847,7 +1848,7 @@ index a744375..fc26d6a 100644
    for (int n = 0; n < 6; n++) {
      if (cpu_mask & (1 << n)) {
        if (graphics_system_) {
-@@ -958,6 +1364,261 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
+@@ -958,6 +1365,262 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
    uint32_t frontbuffer_height = reader->ReadAndSwap<uint32_t>();
    reader->AdvanceRead((count - 4) * sizeof(uint32_t));
  
@@ -2016,6 +2017,7 @@ index a744375..fc26d6a 100644
 +        PortPerfLogGpuFrames();          // T-007
 +        PortPerfLogRpEndSites(f_count);  // T-007
 +        PortPerfLogUploads(f_count);     // T-008
++        PortLockLogWindow(f_count);      // T-009
 +#if defined(__linux__) || defined(__ANDROID__)
 +        LogSystemSampler(window_sec);
 +#endif
@@ -2109,7 +2111,7 @@ index a744375..fc26d6a 100644
    IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
  
    ++counter_;
-@@ -989,6 +1650,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -989,6 +1652,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
  
    bool is_memory = (wait_info & 0x10) != 0;
  
@@ -2121,7 +2123,7 @@ index a744375..fc26d6a 100644
    bool matched = false;
    do {
      uint32_t value = 0;
-@@ -1030,15 +1696,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1030,15 +1698,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
          break;
      }
      if (!matched) {
@@ -2143,7 +2145,7 @@ index a744375..fc26d6a 100644
          rex::thread::SyncMemory();
          ReturnFromWait();
  
-@@ -1052,6 +1718,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1052,6 +1720,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
      }
    } while (!matched);
  
@@ -2161,7 +2163,7 @@ index a744375..fc26d6a 100644
    return true;
  }
  
-@@ -1291,82 +1968,86 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
+@@ -1291,82 +1970,86 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
    // when true, render conditionally based on query result
    // uint32_t viz_use = viz_query_condition & 0x100;
  
@@ -2719,7 +2721,7 @@ index d49e9c3..71af254 100644
            "PrimitiveProcessor: Failed to request index buffer 0x{:08X}, 0x{:X} "
            "bytes needed, in the shared memory",
 diff --git a/src/graphics/shared_memory.cpp b/src/graphics/shared_memory.cpp
-index ec0df7c..b85ded2 100644
+index ec0df7c..32a5d7f 100644
 --- a/src/graphics/shared_memory.cpp
 +++ b/src/graphics/shared_memory.cpp
 @@ -11,6 +11,7 @@
@@ -2730,7 +2732,7 @@ index ec0df7c..b85ded2 100644
  #include <utility>
  
  #include <rex/assert.h>
-@@ -19,9 +20,119 @@
+@@ -19,9 +20,118 @@
  #include <rex/graphics/shared_memory.h>
  #include <rex/math.h>
  #include <rex/memory.h>
@@ -2797,18 +2799,17 @@ index ec0df7c..b85ded2 100644
 +
 +void PortPerfLogUploads(float f_count) {
 +  auto x = [](std::atomic<uint64_t>& a) { return a.exchange(0, std::memory_order_relaxed); };
-+  uint64_t req_calls[kShmCallerCount], req_bytes[kShmCallerCount], req_ns[kShmCallerCount],
-+      up_by[kShmCallerCount];
-+  uint64_t req_calls_all = 0, req_ns_all = 0;
++  uint64_t req_calls[kShmCallerCount], req_bytes[kShmCallerCount], up_by[kShmCallerCount];
++  uint64_t req_calls_all = 0;
 +  for (size_t i = 0; i < kShmCallerCount; ++i) {
 +    req_calls[i] = x(g_port_up.req_calls[i]);
 +    req_bytes[i] = x(g_port_up.req_bytes[i]);
-+    req_ns[i] = x(g_port_up.req_ns[i]);
++    x(g_port_up.req_ns[i]);  // unused since T-009
 +    up_by[i] = x(g_port_up.up_bytes_by[i]);
 +    req_calls_all += req_calls[i];
-+    req_ns_all += req_ns[i];
 +  }
-+  uint64_t ensure = x(g_port_up.ensure_ns), lockw = x(g_port_up.lockw_ns),
++  x(g_port_up.ensure_ns);  // unused since T-009
++  uint64_t lockw = x(g_port_up.lockw_ns),
 +           lockw_max = x(g_port_up.lockw_max_ns), lockw_slow = x(g_port_up.lockw_slow),
 +           up_calls = x(g_port_up.up_calls), up_bytes = x(g_port_up.up_bytes),
 +           up_ns = x(g_port_up.up_ns), up_cpu = x(g_port_up.up_cpu_ns), pool = x(g_port_up.pool_ns),
@@ -2833,15 +2834,15 @@ index ec0df7c..b85ded2 100644
 +  for (size_t o = 0; o < kShmCallerCount; ++o) {
 +    size_t i = kOrder[o];
 +    if (!by.empty()) by += " ";
-+    by += fmt::format("{}={:.0f}/{:.0f}/{:.0f}/{:.2f}", kNames[i], pf(req_calls[i]),
-+                      kb(req_bytes[i]), kb(up_by[i]), ms(req_ns[i]));
++    by += fmt::format("{}={:.0f}/{:.0f}/{:.0f}", kNames[i], pf(req_calls[i]), kb(req_bytes[i]),
++                      kb(up_by[i]));
 +  }
 +  REXGPU_INFO(
-+      "[port-perf-up] cp_cpu={:.1f}ms | req#={:.0f} req={:.1f}ms ensure={:.1f}ms "
++      "[port-perf-up] cp_cpu={:.1f}ms | req#={:.0f} "
 +      "lockw={:.2f}ms(max={:.1f} slow#{}) | up#={:.1f} up={:.0f}KB up={:.2f}ms cpu={:.2f}ms "
 +      "[pool={:.2f} copy={:.2f} valid={:.2f}] watch={:.2f}ms(#{:.1f}) | by caller "
-+      "req#/KB/up_KB/ms: {} | conv#={:.1f} idx={:.0f} conv={:.2f}ms hit={:.1f}",
-+      ms(cp_cpu), pf(req_calls_all), ms(req_ns_all), ms(ensure), ms(lockw),
++      "req#/KB/up_KB: {} | conv#={:.1f} idx={:.0f} conv={:.2f}ms hit={:.1f}",
++      ms(cp_cpu), pf(req_calls_all), ms(lockw),
 +      lockw_max / 1000000.0, lockw_slow, pf(up_calls), kb(up_bytes), ms(up_ns), ms(up_cpu),
 +      ms(pool), ms(copy), ms(valid), ms(watch), pf(watch_calls), by, pf(conv_calls),
 +      pf(conv_idx), ms(conv_ns), pf(conv_hit));
@@ -2850,19 +2851,24 @@ index ec0df7c..b85ded2 100644
  SharedMemory::SharedMemory(memory::Memory& memory) : memory_(memory) {
    page_size_log2_ = rex::log2_ceil(uint32_t(rex::memory::page_size()));
  }
-@@ -291,8 +402,11 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
+@@ -291,8 +401,15 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
    uint32_t valid_block_first = valid_page_first >> 6;
    uint32_t valid_block_last = valid_page_last >> 6;
  
-+  const bool port_timed = PortUpTimed();  // T-008
++  const bool port_timed = PortUpTimed();  // T-008 (watch timer below)
    {
-+    const uint64_t port_l0 = port_timed ? PortNowNs() : 0;
-     auto global_lock = global_critical_region_.Acquire();
-+    if (port_timed) PortLockWaitAdd(PortNowNs() - port_l0);
+-    auto global_lock = global_critical_region_.Acquire();
++    // T-009: time only contended waits (no clock reads when the lock is free).
++    auto global_lock = global_critical_region_.TryAcquire();
++    if (!global_lock.owns_lock()) {
++      const uint64_t port_l0 = PortNowNs();
++      global_lock.lock();
++      PortLockWaitAdd(PortNowNs() - port_l0);
++    }
  
      for (uint32_t i = valid_block_first; i <= valid_block_last; ++i) {
        uint64_t valid_bits = UINT64_MAX;
-@@ -309,9 +423,14 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
+@@ -309,9 +426,14 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
    }
  
    if (memory_invalidation_callback_handle_) {
@@ -2877,21 +2883,12 @@ index ec0df7c..b85ded2 100644
    }
  }
  
-@@ -342,6 +461,24 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -342,6 +464,15 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
      return true;
    }
  
-+  // T-008: per-caller call count, requested bytes, and wall time of the whole call.
-+  const bool port_timed = PortUpTimed();
++  // T-008/T-009: per-caller call count and requested bytes (counters only, no timers).
 +  const uint8_t port_caller = PortShmCallerCurrent();
-+  struct PortReqTimer {
-+    bool on;
-+    uint8_t caller;
-+    uint64_t t0;
-+    ~PortReqTimer() {
-+      if (on) PortAtomicAdd(g_port_up.req_ns[caller], PortNowNs() - t0);
-+    }
-+  } port_req_timer{port_timed, port_caller, port_timed ? PortNowNs() : 0};
 +  PortAtomicAdd(g_port_up.req_calls[port_caller], 1);
 +  {
 +    uint64_t port_bytes = 0;
@@ -2902,31 +2899,18 @@ index ec0df7c..b85ded2 100644
    // Some texture or buffer is empty, for example - safe to draw in this case.
    std::vector<std::pair<uint32_t, uint32_t>> merged_ranges;
    merged_ranges.reserve(count);
-@@ -383,10 +520,14 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
-   }
-   merged_ranges.resize(merged_write + 1);
- 
--  for (const std::pair<uint32_t, uint32_t>& range : merged_ranges) {
--    if (!EnsureHostGpuMemoryAllocated(range.first, range.second)) {
--      return false;
-+  {
-+    const uint64_t port_e0 = port_timed ? PortNowNs() : 0;  // T-008
-+    for (const std::pair<uint32_t, uint32_t>& range : merged_ranges) {
-+      if (!EnsureHostGpuMemoryAllocated(range.first, range.second)) {
-+        return false;
-+      }
-     }
-+    if (port_timed) PortAtomicAdd(g_port_up.ensure_ns, PortNowNs() - port_e0);
-   }
- 
-   upload_ranges_.clear();
-@@ -404,7 +545,9 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -404,7 +535,13 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
      upload_ranges_.emplace_back(page_start, page_count);
    };
    {
-+    const uint64_t port_l0 = port_timed ? PortNowNs() : 0;  // T-008
-     auto global_lock = global_critical_region_.Acquire();
-+    if (port_timed) PortLockWaitAdd(PortNowNs() - port_l0);
+-    auto global_lock = global_critical_region_.Acquire();
++    // T-009: time only contended waits (no clock reads when the lock is free).
++    auto global_lock = global_critical_region_.TryAcquire();
++    if (!global_lock.owns_lock()) {
++      const uint64_t port_l0 = PortNowNs();
++      global_lock.lock();
++      PortLockWaitAdd(PortNowNs() - port_l0);
++    }
      for (const std::pair<uint32_t, uint32_t>& range : merged_ranges) {
        uint32_t page_first = range.first >> page_size_log2_;
        uint32_t page_last = (range.first + range.second - 1) >> page_size_log2_;
@@ -7775,6 +7759,18 @@ index 57fd161..00d6275 100644
 -REX_EXPORT(__imp__KfRaiseIrql, rex::kernel::xboxkrnl::KfRaiseIrql_entry)
 +REX_EXPORT(__imp__KfRaiseIrql, rex::kernel::xboxkrnl::KfRaiseIrql_entry)
 \ No newline at end of file
+diff --git a/src/system/CMakeLists.txt b/src/system/CMakeLists.txt
+index fc46d86..f6ccfd4 100644
+--- a/src/system/CMakeLists.txt
++++ b/src/system/CMakeLists.txt
+@@ -10,6 +10,7 @@ set(REXSYSTEM_SOURCES
+     xthread.cpp
+     xevent.cpp
+     xfile.cpp
++    port_lock_stats.cpp
+     xmutant.cpp
+     xsemaphore.cpp
+     xtimer.cpp
 diff --git a/src/system/function_dispatcher.cpp b/src/system/function_dispatcher.cpp
 index bd43109..8104c66 100644
 --- a/src/system/function_dispatcher.cpp
@@ -8513,6 +8509,167 @@ index 754fa13..a64d4ef 100644
    }
  
    auto abi_version_fn = library.GetSymbol<GpuAbiVersionFn>(kGpuAbiVersionSymbol);
+diff --git a/src/system/mmio_handler.cpp b/src/system/mmio_handler.cpp
+index 2b93005..6012959 100644
+--- a/src/system/mmio_handler.cpp
++++ b/src/system/mmio_handler.cpp
+@@ -21,6 +21,8 @@
+ #include <rex/system/mmio_handler.h>
+ #include <rex/types.h>
+ 
++#include "port_lock_stats.h"  // T-009
++
+ using namespace rex::arch;
+ 
+ namespace rex::runtime {
+@@ -406,6 +408,8 @@ bool MMIOHandler::ExceptionCallback(arch::Exception* ex) {
+     // clears the watch we just hit).
+     // Do this under the lock so we don't introduce another race condition.
+     auto lock = global_critical_region_.Acquire();
++    // T-009: hold through the access-violation callback (it receives the lock).
++    rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteAccessViolation);
+     memory::PageAccess cur_access;
+     size_t page_length = memory::page_size();
+     memory::QueryProtect(fault_host_address, page_length, cur_access);
+diff --git a/src/system/port_lock_stats.cpp b/src/system/port_lock_stats.cpp
+new file mode 100644
+index 0000000..856bf25
+--- /dev/null
++++ b/src/system/port_lock_stats.cpp
+@@ -0,0 +1,81 @@
++/**
++ * T-009 (H-UP1a): global_critical_region hold timers by call site.
++ */
++#include "port_lock_stats.h"
++
++#include <algorithm>
++
++#include <rex/logging.h>
++
++#if defined(__ANDROID__) || defined(__linux__)
++#include <unistd.h>
++#endif
++
++namespace rex::graphics {
++
++namespace {
++struct PortLockSiteStats {
++  std::atomic<uint64_t> count{0}, total_ns{0}, max_ns{0}, over_1ms{0}, over_20ms{0}, bytes{0};
++};
++PortLockSiteStats s_lock_sites[kLockSiteCount];
++std::atomic<uint32_t> s_hold_lines{0};
++std::atomic<uint32_t> s_hold_lines_suppressed{0};
++const char* const kLockSiteNames[kLockSiteCount] = {"file_cb", "av", "heap"};
++
++uint64_t PortTid() {
++#if defined(__ANDROID__) || defined(__linux__)
++  return uint64_t(gettid());
++#else
++  return 0;
++#endif
++}
++}  // namespace
++
++void PortLockHoldRecord(uint8_t site, uint64_t ns, uint64_t bytes) {
++  if (site >= kLockSiteCount) return;
++  PortLockSiteStats& st = s_lock_sites[site];
++  st.count.fetch_add(1, std::memory_order_relaxed);
++  st.total_ns.fetch_add(ns, std::memory_order_relaxed);
++  st.bytes.fetch_add(bytes, std::memory_order_relaxed);
++  uint64_t prev = st.max_ns.load(std::memory_order_relaxed);
++  while (ns > prev && !st.max_ns.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {
++  }
++  if (ns > 1000000ull) st.over_1ms.fetch_add(1, std::memory_order_relaxed);
++  if (ns > 20000000ull) {
++    st.over_20ms.fetch_add(1, std::memory_order_relaxed);
++    if (s_hold_lines.fetch_add(1, std::memory_order_relaxed) < 10) {
++      REXLOG_INFO("[port-lock-hold] site={} ms={:.1f} tid={} bytes={}", kLockSiteNames[site],
++                  ns / 1000000.0, PortTid(), bytes);
++    } else {
++      s_hold_lines_suppressed.fetch_add(1, std::memory_order_relaxed);
++    }
++  }
++}
++
++void PortLockLogWindow(float f_count) {
++  struct V {
++    float n, ms, max_ms, kb;
++    uint64_t o1, o20;
++  } v[kLockSiteCount];
++  float fc = f_count > 0.0f ? f_count : 1.0f;
++  for (size_t i = 0; i < kLockSiteCount; ++i) {
++    PortLockSiteStats& st = s_lock_sites[i];
++    v[i].n = float(st.count.exchange(0, std::memory_order_relaxed)) / fc;
++    v[i].ms = float(st.total_ns.exchange(0, std::memory_order_relaxed) / 1000000.0) / fc;
++    v[i].max_ms = float(st.max_ns.exchange(0, std::memory_order_relaxed) / 1000000.0);
++    v[i].kb = float(st.bytes.exchange(0, std::memory_order_relaxed) / 1024.0) / fc;
++    v[i].o1 = st.over_1ms.exchange(0, std::memory_order_relaxed);
++    v[i].o20 = st.over_20ms.exchange(0, std::memory_order_relaxed);
++  }
++  s_hold_lines.store(0, std::memory_order_relaxed);
++  uint64_t suppressed = s_hold_lines_suppressed.exchange(0, std::memory_order_relaxed);
++  if (f_count <= 0.0f) return;
++  REXLOG_INFO(
++      "[port-lock] file_cb=#{:.1f}/f {:.2f}ms/f max={:.1f} >1ms#{} >20ms#{} {:.0f}KB/f | "
++      "av=#{:.1f}/f {:.2f}ms/f max={:.1f} >1ms#{} >20ms#{} | heap=#{:.1f}/f {:.2f}ms/f max={:.1f} "
++      ">1ms#{} >20ms#{} | hold_lines_suppressed={}",
++      v[0].n, v[0].ms, v[0].max_ms, v[0].o1, v[0].o20, v[0].kb, v[1].n, v[1].ms, v[1].max_ms,
++      v[1].o1, v[1].o20, v[2].n, v[2].ms, v[2].max_ms, v[2].o1, v[2].o20, suppressed);
++}
++
++}  // namespace rex::graphics
+diff --git a/src/system/port_lock_stats.h b/src/system/port_lock_stats.h
+new file mode 100644
+index 0000000..94969dd
+--- /dev/null
++++ b/src/system/port_lock_stats.h
+@@ -0,0 +1,46 @@
++/**
++ * T-009 (H-UP1a): global_critical_region hold timers by call site.
++ * Private to librexruntime (src/, not include/). Instrumentation only.
++ */
++#pragma once
++
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++
++namespace rex::graphics {
++
++enum PortLockSite : uint8_t {
++  kLockSiteFileCb = 0,       // XFile::ReadInternal -> TriggerCallbacks
++  kLockSiteAccessViolation,  // MMIOHandler::ExceptionCallback -> AccessViolationCallback
++  kLockSiteHeap,             // BaseHeap / PhysicalHeap alloc, protect, decommit, release
++  kLockSiteCount
++};
++
++// Records one hold of the global lock (constructor to destructor). Declare it
++// after the lock so it is destroyed first.
++void PortLockHoldRecord(uint8_t site, uint64_t ns, uint64_t bytes);
++
++struct PortLockHoldScope {
++  explicit PortLockHoldScope(uint8_t site, bool owns = true, uint64_t bytes = 0)
++      : site_(site), on_(owns), bytes_(bytes), t0_(owns ? Now() : 0) {}
++  ~PortLockHoldScope() {
++    if (on_) PortLockHoldRecord(site_, Now() - t0_, bytes_);
++  }
++  PortLockHoldScope(const PortLockHoldScope&) = delete;
++  PortLockHoldScope& operator=(const PortLockHoldScope&) = delete;
++  static uint64_t Now() {
++    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                        std::chrono::steady_clock::now().time_since_epoch())
++                        .count());
++  }
++  uint8_t site_;
++  bool on_;
++  uint64_t bytes_;
++  uint64_t t0_;
++};
++
++// Window line [port-lock]; called from librexgpu-xenos's [port-perf] window.
++void PortLockLogWindow(float f_count);
++
++}  // namespace rex::graphics
 diff --git a/src/system/runtime.cpp b/src/system/runtime.cpp
 index c10694c..82c5e19 100644
 --- a/src/system/runtime.cpp
@@ -9019,11 +9176,34 @@ index c10694c..82c5e19 100644
    }
  
    REXSYS_DEBUG("Runtime setup complete (code: {:08X}-{:08X}, image: {:08X}-{:08X})",
+diff --git a/src/system/xfile.cpp b/src/system/xfile.cpp
+index 4179e8b..6fcac28 100644
+--- a/src/system/xfile.cpp
++++ b/src/system/xfile.cpp
+@@ -19,6 +19,8 @@
+ #include <rex/system/xfile.h>
+ #include <rex/thread/mutex.h>
+ 
++#include "port_lock_stats.h"  // T-009
++
+ #include <span>
+ 
+ namespace rex::system {
+@@ -165,6 +167,9 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address, uint32_t buffer_leng
+               size_t(byte_offset), &bytes_read);
+           if (XSUCCEEDED(result)) {
+             if (buffer_physical_heap) {
++              // T-009: the lock is held for the whole callback pass.
++              rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteFileCb, true,
++                                                         buffer_length);
+               buffer_physical_heap->TriggerCallbacks(
+                   rex::thread::global_critical_region::AcquireDirect(), buffer_guest_address,
+                   buffer_length, true, true);
 diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
-index 76cc877..a1bb179 100644
+index 76cc877..84e7275 100644
 --- a/src/system/xmemory.cpp
 +++ b/src/system/xmemory.cpp
-@@ -28,12 +28,13 @@
+@@ -28,12 +28,15 @@
  #include <rex/system/function_dispatcher.h>
  #include <rex/system/mmio_handler.h>
  #include <rex/system/xmemory.h>
@@ -9034,11 +9214,13 @@ index 76cc877..a1bb179 100644
  #include <rex/system/xtypes.h>
  
 -REXCVAR_DEFINE_BOOL(protect_zero, true, "Memory", "Protect the zero page from reads and writes")
++#include "port_lock_stats.h"  // T-009
++
 +REXCVAR_DEFINE_BOOL(protect_zero, false, "Memory", "Protect the zero page from reads and writes")
      .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
  
  REXCVAR_DEFINE_BOOL(protect_on_release, false, "Memory",
-@@ -542,14 +543,51 @@ bool Memory::AccessViolationCallback(std::unique_lock<std::recursive_mutex> glob
+@@ -542,14 +545,51 @@ bool Memory::AccessViolationCallback(std::unique_lock<std::recursive_mutex> glob
    }
    uint32_t virtual_address = HostToGuestVirtual(host_address);
    BaseHeap* heap = LookupHeap(virtual_address);
@@ -9092,7 +9274,25 @@ index 76cc877..a1bb179 100644
    // Access violation callbacks from the guest are triggered when the global
    // critical region mutex is locked once.
    //
-@@ -1409,7 +1447,17 @@ bool BaseHeap::AllocRange(uint32_t low_address, uint32_t high_address, uint32_t
+@@ -1173,6 +1213,8 @@ bool BaseHeap::Restore(stream::ByteStream* stream) {
+   // Restore doesn't take heap_mutex_, but SyncHostPageAccess below still needs
+   // the global critical region held by its caller.
+   auto global_lock = AcquireHostPageReconcileLock();
++  rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteHeap,
++                                             global_lock.owns_lock());  // T-009
+ 
+   for (size_t i = 0; i < page_table_.size(); i++) {
+     auto& page = page_table_[i];
+@@ -1315,6 +1357,8 @@ bool BaseHeap::AllocFixed(uint32_t base_address, uint32_t size, uint32_t alignme
+   // Global critical region before heap_mutex_ - see
+   // AcquireHostPageReconcileLock for why the order matters.
+   auto global_lock = AcquireHostPageReconcileLock();
++  rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteHeap,
++                                             global_lock.owns_lock());  // T-009
+   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+ 
+   // - If we are reserving the entire range requested must not be already
+@@ -1409,13 +1453,25 @@ bool BaseHeap::AllocRange(uint32_t low_address, uint32_t high_address, uint32_t
  
    uint32_t available_page_count = high_page_number - low_page_number + 1;
    if (!page_count || page_count > available_page_count) {
@@ -9111,7 +9311,101 @@ index 76cc877..a1bb179 100644
      return false;
    }
  
-@@ -2125,33 +2173,36 @@ void PhysicalHeap::EnableAccessCallbacks(uint32_t physical_address, uint32_t len
+   // Global critical region before heap_mutex_ - see
+   // AcquireHostPageReconcileLock for why the order matters.
+   auto global_lock = AcquireHostPageReconcileLock();
++  rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteHeap,
++                                             global_lock.owns_lock());  // T-009
+   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+ 
+   // Find a free page range.
+@@ -1556,6 +1612,8 @@ bool BaseHeap::Decommit(uint32_t address, uint32_t size) {
+   // Global critical region before heap_mutex_ - see
+   // AcquireHostPageReconcileLock for why the order matters.
+   auto global_lock = AcquireHostPageReconcileLock();
++  rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteHeap,
++                                             global_lock.owns_lock());  // T-009
+   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+ 
+   // Release from host.
+@@ -1586,6 +1644,8 @@ bool BaseHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
+   // Global critical region before heap_mutex_ - see
+   // AcquireHostPageReconcileLock for why the order matters.
+   auto global_lock = AcquireHostPageReconcileLock();
++  rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteHeap,
++                                             global_lock.owns_lock());  // T-009
+   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+ 
+   // Given address must be a region base address.
+@@ -1680,6 +1740,8 @@ bool BaseHeap::Protect(uint32_t address, uint32_t size, uint32_t protect, uint32
+   // Global critical region before heap_mutex_ - see
+   // AcquireHostPageReconcileLock for why the order matters.
+   auto global_lock = AcquireHostPageReconcileLock();
++  rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteHeap,
++                                             global_lock.owns_lock());  // T-009
+   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+ 
+   // Ensure all pages are in the same reserved region and all are committed.
+@@ -1904,6 +1966,8 @@ bool PhysicalHeap::Alloc(uint32_t size, uint32_t alignment, uint32_t allocation_
+   // Global critical region before heap_mutex_ - see
+   // AcquireHostPageReconcileLock for why the order matters.
+   auto global_lock = AcquireHostPageReconcileLock();
++  rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteHeap,
++                                             global_lock.owns_lock());  // T-009
+   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+ 
+   // Allocate from parent heap (gets our physical address in 0-512mb).
+@@ -1937,6 +2001,8 @@ bool PhysicalHeap::AllocFixed(uint32_t base_address, uint32_t size, uint32_t ali
+   // Global critical region before heap_mutex_ - see
+   // AcquireHostPageReconcileLock for why the order matters.
+   auto global_lock = AcquireHostPageReconcileLock();
++  rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteHeap,
++                                             global_lock.owns_lock());  // T-009
+   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+ 
+   // Allocate from parent heap (gets our physical address in 0-512mb).
+@@ -1973,6 +2039,8 @@ bool PhysicalHeap::AllocRange(uint32_t low_address, uint32_t high_address, uint3
+   // Global critical region before heap_mutex_ - see
+   // AcquireHostPageReconcileLock for why the order matters.
+   auto global_lock = AcquireHostPageReconcileLock();
++  rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteHeap,
++                                             global_lock.owns_lock());  // T-009
+   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+ 
+   // Allocate from parent heap (gets our physical address in 0-512mb).
+@@ -2006,6 +2074,7 @@ bool PhysicalHeap::AllocSystemHeap(uint32_t size, uint32_t alignment, uint32_t a
+ 
+ bool PhysicalHeap::Decommit(uint32_t address, uint32_t size) {
+   auto global_lock = global_critical_region_.Acquire();
++  rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteHeap);  // T-009
+ 
+   uint32_t parent_address = GetPhysicalAddress(address);
+   if (!parent_heap_->Decommit(parent_address, size)) {
+@@ -2021,6 +2090,7 @@ bool PhysicalHeap::Decommit(uint32_t address, uint32_t size) {
+ 
+ bool PhysicalHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
+   auto global_lock = global_critical_region_.Acquire();
++  rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteHeap);  // T-009
+ 
+   uint32_t parent_base_address = GetPhysicalAddress(base_address);
+   if (!parent_heap_->Release(parent_base_address, out_region_size)) {
+@@ -2047,6 +2117,7 @@ bool PhysicalHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
+ bool PhysicalHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
+                            uint32_t* old_protect) {
+   auto global_lock = global_critical_region_.Acquire();
++  rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteHeap);  // T-009
+ 
+   // Only invalidate if making writable again, for simplicity - not when simply
+   // marking some range as immutable, for instance.
+@@ -2101,6 +2172,7 @@ void PhysicalHeap::EnableAccessCallbacks(uint32_t physical_address, uint32_t len
+   uint8_t* protect_base = membase_ + heap_base_;
+   uint32_t protect_system_page_first = UINT32_MAX;
+   auto global_lock = global_critical_region_.Acquire();
++  rex::graphics::PortLockHoldScope port_hold(rex::graphics::kLockSiteHeap);  // T-009
+   for (uint32_t i = system_page_first; i <= system_page_last; ++i) {
+     // Check if need to enable callbacks for the page and raise its protection.
+     //
+@@ -2125,33 +2197,36 @@ void PhysicalHeap::EnableAccessCallbacks(uint32_t physical_address, uint32_t len
      // polled for the last time without releasing the lock.
      SystemPageFlagsBlock& page_flags_block = system_page_flags_[i >> 6];
      uint64_t page_flags_bit = uint64_t(1) << (i & 63);
@@ -9166,7 +9460,7 @@ index 76cc877..a1bb179 100644
      }
      if (protect_system_page) {
        if (protect_system_page_first == UINT32_MAX) {
-@@ -2225,11 +2276,9 @@ bool PhysicalHeap::TriggerCallbacks(std::unique_lock<std::recursive_mutex> globa
+@@ -2225,11 +2300,9 @@ bool PhysicalHeap::TriggerCallbacks(std::unique_lock<std::recursive_mutex> globa
    }
  
    // Trigger callbacks.
@@ -9181,7 +9475,7 @@ index 76cc877..a1bb179 100644
    uint32_t physical_address_offset = GetPhysicalAddress(heap_base_);
    uint32_t physical_address_start =
        rex::sat_sub(system_page_first * system_page_size_, host_address_offset()) +
-@@ -2287,10 +2336,20 @@ bool PhysicalHeap::TriggerCallbacks(std::unique_lock<std::recursive_mutex> globa
+@@ -2287,10 +2360,20 @@ bool PhysicalHeap::TriggerCallbacks(std::unique_lock<std::recursive_mutex> globa
        bool unprotect_page =
            (system_page_flags_[i >> 6].notify_on_invalidation & (uint64_t(1) << (i & 63))) != 0;
        if (unprotect_page) {

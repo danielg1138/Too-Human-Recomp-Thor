@@ -76,3 +76,13 @@ Deploy per `.clinerules/20-build-deploy.md`. Both `.so` files change this time.
 - Files changed:
 - Commands run + last lines of output:
 - Anything unexpected:
+
+### Filled in (Claude Code, 2026-11-22)
+- Part A: `src/graphics/shared_memory.cpp`: both lock sites use `TryAcquire()`, with clock reads only on contention. Removed the per-call `RequestRanges` timer and the `ensure` timer. `[port-perf-up]` drops `req=`/`ensure=` and the per-caller ms. Build tag `R103u-lockhold`.
+- Part B: new `src/system/port_lock_stats.{h,cpp}` (added to `REXSYSTEM_SOURCES`). Hold scopes: `xfile.cpp` (file_cb, with bytes), `mmio_handler.cpp` (av), `xmemory.cpp` (heap: 9 reconcile sites with `owns_lock()`, 4 PhysicalHeap sites). `PortLockLogWindow` is called from the GPU window log.
+- Notes: PhysicalHeap Decommit/Release/Protect pass the lock into `TriggerCallbacks`; the scope ends at function exit, just after that call. Nested heap holds (PhysicalHeap → BaseHeap) are counted twice in the totals but not in `max`. `EnableAccessCallbacks` also runs on the CP (from MakeRangeValid); `tid` in `[port-lock-hold]` tells the two apart.
+- Build: Android `rexruntime rexgpu-xenos` link with 0 errors (only pre-existing unused-parameter warnings). strings: runtime 2, gpu 1. Not yet run on the device.
+- SDK commit `9fe5a95`.
+
+## Review
+APPROVED. Matches the card; instrumentation only. Deploy, smoke check (including C0) and the run are Run 103u.

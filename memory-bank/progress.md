@@ -40,3 +40,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | Run 103s | Deployed + benchmark (`toohuman_022.log`), H-PC1 rejected, top rp-end site `shm_up`, menu stutter located | `run-103s` (both repos) |
 | T-008 | Shared-memory upload + index-conversion counters (`[port-perf-up]`, new `[port-spike]` fields), tag `R103t-upload` | SDK `70d8074` |
 | Run 103t | Deployed + benchmark (`toohuman_023.log`), H-UP1 confirmed (CP blocked on the global lock), timer overhead ~2–4 ms idle | `run-103t` (both repos) |
+| T-009 | Lock hold timers by site (`[port-lock]`, `[port-lock-hold]`) + contended-only CP lock timer, tag `R103u-lockhold` | SDK `9fe5a95` |
