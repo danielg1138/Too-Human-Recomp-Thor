@@ -1,8 +1,8 @@
 # Active Context (update after every run)
 
 **As of:** 2026-11-22 (Claude Code is the primary agent; the Cline Plan/Act split is optional, see `.clinerules/10-workflow-roles.md`)
-**Last completed run:** Run 103s, per-frame GPU time + render-pass ends by call site (`toohuman_022.log`, build `R103s-gpuframe`, card T-007). See `RUN_LOG.md`.
-**Deployed build:** Android jniLibs and the installed APK match SDK commit `ad7e186` (tag `run-103s`).
+**Last completed run:** Run 103t, shared-memory upload and lock timers (`toohuman_023.log`, build `R103t-upload`, card T-008). See `RUN_LOG.md`.
+**Deployed build:** Android jniLibs and the installed APK match SDK commit `70d8074` (tag `run-103t`). **This build's timers cost ~2–4 ms CP/frame in idle (Run 103t verdict 5); don't use it as a performance baseline.**
 
 ## Where we are
 Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a matches Run 102):
@@ -21,12 +21,14 @@ Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a m
 - **H-PC1 and H-PC1b rejected (Run 103s):** idle 67 ms frames have normal GPU time (48.7 vs 48.2 ms; all 24 spike frames < 50 ms) and normal GPU idle gap (0.2–1.3 ms). The GPU is busy ~49 of every 50 ms (~1 ms slack). **What's left: H-PC1c**, vblank/interrupt phase. Measurement: VdSwap and GPU-completion times relative to the emulated vblank (new card).
 - **Run 103(b) done (Run 103s):** top render-pass end site is `shm_up` (`VulkanSharedMemory::UploadRanges`): 38 of 82 ends/frame idle, 55 of 107 combat. Then `dump` 16–19, `rt_bar` 13–17, `rt_chg` 10, `tex_load` 4–7. Hypothesis (Run 106 target): moving uploads out of the main RT pass removes the combat pass doubling (`0x0C84000` 26 → 55 passes, 27.7 → 36.4 ms).
 - **Combat long frames (>75 ms) are late submissions** (GPU gap 55 ms, GPU time normal), so CP/guest side, consistent with H-P2'.
+- **H-UP1 confirmed (Run 103t):** the menu stutter and combat long frames are the CP blocked on `global_critical_region` (one process-wide recursive mutex, `src/core/mutex.cpp:16`) inside `SharedMemory::RequestRanges`. That's 60% of long-frame time in both; single waits are 160–200 ms, up to 570 ms per frame. Uploads, re-protect, pool and index conversion are all ≤ 3 ms on spikes (H-UP2/3/4 rejected; the game never converts indices). The other spike type is the CP spinning in `WAIT_REG_MEM` waiting on the guest.
+- **Hypothesis H-UP1a:** a guest thread holds the global lock for ~160–200 ms at a time. In combat every lock-bound frame reads ~2 MB of files (file-read path or its memory callbacks?). In the menu the biggest waits have no reads (a second holder?). Measurement: lock *hold* time by call site on guest threads.
 - **Attract → main-menu stutter located (Run 103s):** 22:55:02–22:55:11 after Start. Frames 566–882 ms, GPU idle (gap 663 ms), CP `bind` 225 + `prim` 154 + `res` 81 ms/frame, but the CP thread is only 24% CPU. Hypothesis: the CP is blocked inside shared-memory bind / primitive processing (same signature as H-P2'). Needs 103(c).
 - **Hypothesis H-P2':** combat spikes of 184–400 ms come from CP-side processing of newly streamed geometry. Needs 103(c).
 - 30 FPS needs GPU ≤30 ms: −18 ms idle, −30 to −34 ms combat. H-PR1 has to be fixed for any GPU win to reach the screen.
 
 ## Next step
-1. **Run 103(c) upload counters (instrumentation only):** bytes, calls and time inside `UploadRanges` and primitive index conversion per frame, plus time blocked vs on-CPU. It now has three targets: the attract → menu stutter, combat late-submit spikes (H-P2'), and the top render-pass end site (`shm_up`). Capture the attract → menu transition again in that run.
+1. **Card: who holds `global_critical_region` (H-UP1a), instrumentation only.** Hold-time by call site on guest threads (> 1 ms holds: site, duration, thread), in `librexruntime` without changing the shared header `include/rex/thread/mutex.h` layout. Same card: **replace T-008's per-call timers** with a contended-only lock timer (`try_lock` first, clock reads only on failure) to remove the ~2–4 ms idle overhead. Capture the attract → menu transition and combat again.
 2. H-PC1c card (vblank-relative timing of VdSwap / GPU completion) for the idle hitch. Then (d) `xfer` breakdown. After that, 105 (`xfer`) / 106 (render passes, start with `shm_up`) for GPU margin; 30 FPS needs GPU ≤ 30 ms (−18 ms idle, −32 ms combat).
 3. Persisted `VkPipelineCache` (boot/first-use stutter) deferred to Run 107 as its own run; needs a pipeline-creation counter first (Rule 2).
 4. Later, separate run (user-requested, 2026-11-22): Silicon Knights logo video chug (frames 115–370 ms, GPU ~4 ms with a 180–280 ms idle gap in Run 103s; Hypothesis: guest decode or I/O). The attract → menu stutter is located (Run 103s verdict 6) and rides on 103(c).
