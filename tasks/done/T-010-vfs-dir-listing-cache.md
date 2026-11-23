@@ -1,7 +1,7 @@
 # T-010: Directory-listing cache for host-path misses (H-VFS1 fix) + VFS counters
 
 **Run:** Run 103v (its own run)   **Type:** performance (visually invariant; file behavior must stay the same)
-**Written by:** Claude Code, 2026-11-23   **Build tag:** `R103v-vfscache`   **Status:** awaiting user OK
+**Written by:** Claude Code, 2026-11-23   **Build tag:** `R103v-vfscache`   **Status:** implemented (SDK `33f5b4e`), awaiting Run 103v
 
 ## Goal
 Run 103u (profiler + code) found the holder of `global_critical_region` behind the menu stutter and most combat long frames: a game thread in `NtQueryFullAttributesFile` → `VirtualFileSystem::ResolvePath` (lock held for the whole call, `src/filesystem/virtual_file_system.cpp:106`) → `HostPathDevice::ResolvePath` → `ListFiles` → `getdents64` on `/sdcard`. That was 70.7% of the 20 s menu capture, and ~2.4 of 3.0 s of combat long-frame lock wait.
@@ -139,7 +139,9 @@ Success = no `error:` lines; both counts ≥ 1. Then deploy per `.clinerules/20-
 
 If `res ms/f` stays high in Arm A (each miss still pays one directory `stat` on `/sdcard`), the next card is option (c) or a time-bounded negative cache, as its own run.
 
-## Act report (filled in after the edit)
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+## Act report (Claude Code, 2026-11-23, approved by user)
+- Files changed (SDK `33f5b4e`): new `src/filesystem/port_vfs_stats.{h,cpp}`; `src/filesystem/CMakeLists.txt` (+1 source); `src/filesystem/virtual_file_system.cpp` (RAII timer after `Acquire()`); `src/filesystem/devices/host_path_device.cpp` (cvar, `s_dir_cache`, cache check before the exact `stat`, cache fill after `ListFiles`, counters; `Initialize` reports the cvar for `cache=`); `src/graphics/command_processor.cpp` (declaration, window call after `PortLockLogWindow`, build tag).
+- Commands: Android build `[7/10] Linking … librexgpu-xenos.so`, exit 0, no `error:`; `strings … librexgpu-xenos.so | grep -c R103v-vfscache` → 1; `strings … librexruntime.so | grep -c port-vfs` → 2; `llvm-nm -DC`: `T rex::graphics::PortVfsLogWindow(float)` in librexruntime, `U` in librexgpu-xenos.
+- Deviations from the card: the counter functions live in namespace `rex::graphics` (same as T-009's `PortLockLogWindow`) so librexgpu-xenos can declare them in its existing block. A cache entry whose `host_path` doesn't match (reused `HostPathEntry*`) is erased without counting `stale`.
+- Review against hard constraints: no generated code, no `include/` change, all new state file-static / anonymous namespace. Found-path behavior unchanged; only a miss in a directory whose mtime is unchanged since a listing ≥ 2 s after its last change returns early.
+- Not yet done: deploy + Run 103v (Arm A cache on, Arm B `--vfs_dir_listing_cache=false` menu only). The Mac build is still broken, so nothing was run on the Mac.

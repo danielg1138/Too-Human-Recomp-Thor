@@ -1133,8 +1133,376 @@ index 9ac8d15..1d370b1 100644
      if (result.first != WaitResult::kTimeout) {
        return result;
      }
+diff --git a/src/filesystem/CMakeLists.txt b/src/filesystem/CMakeLists.txt
+index 577e4c9..7904c3c 100644
+--- a/src/filesystem/CMakeLists.txt
++++ b/src/filesystem/CMakeLists.txt
+@@ -2,6 +2,7 @@ add_library(rexfilesystem OBJECT
+     device.cpp
+     entry.cpp
+     virtual_file_system.cpp
++    port_vfs_stats.cpp
+     devices/disc_image_device.cpp
+     devices/disc_image_entry.cpp
+     devices/disc_image_file.cpp
+diff --git a/src/filesystem/devices/host_path_device.cpp b/src/filesystem/devices/host_path_device.cpp
+index f68b79a..b11ca15 100644
+--- a/src/filesystem/devices/host_path_device.cpp
++++ b/src/filesystem/devices/host_path_device.cpp
+@@ -12,15 +12,40 @@
+ #include <rex/filesystem/devices/host_path_entry.h>
+ 
+ #include <algorithm>
++#include <chrono>
++#include <string>
++#include <system_error>
++#include <unordered_map>
++#include <unordered_set>
+ 
++#include <rex/cvar.h>
+ #include <rex/filesystem.h>
+ #include <rex/filesystem/devices/host_path_device.h>
+ #include <rex/logging.h>
+ #include <rex/math.h>
+ #include <rex/string/utf8.h>
+ 
++#include "../port_vfs_stats.h"  // T-010
++
++REXCVAR_DEFINE_BOOL(vfs_dir_listing_cache, true, "Kernel/VFS",
++                    "T-010: remember host directory listings for missed lookups (mtime-checked)");
++
+ namespace rex::filesystem {
+ 
++namespace {
++// T-010 (H-VFS1): case-folded names of a host directory, valid while its mtime is unchanged.
++struct DirListingCache {
++  std::filesystem::path host_path;  // also guards against a reused HostPathEntry* key
++  std::filesystem::file_time_type mtime;
++  std::unordered_set<std::string> folded_names;  // utf8_lower_ascii of each entry name
++};
++// Keyed by the directory's HostPathEntry. Accessed only on the miss path, under
++// global_critical_region (VFS::ResolvePath holds it; the miss path re-acquires it, recursive).
++std::unordered_map<const HostPathEntry*, DirListingCache> s_dir_cache;
++constexpr size_t kDirCacheMax = 256;  // clear all when exceeded (devices come and go)
++constexpr auto kRacyWindow = std::chrono::seconds(2);
++}  // namespace
++
+ HostPathDevice::HostPathDevice(const std::string_view mount_path,
+                                const std::filesystem::path& host_path, bool read_only,
+                                bool allow_share_delete)
+@@ -47,6 +72,7 @@ bool HostPathDevice::Initialize() {
+   root_entry->attributes_ = kFileAttributeDirectory;
+   root_entry_ = std::unique_ptr<Entry>(root_entry);
+   PopulateEntry(root_entry);
++  rex::graphics::PortVfsSetCacheEnabled(REXCVAR_GET(vfs_dir_listing_cache));  // T-010
+ 
+   return true;
+ }
+@@ -57,14 +83,22 @@ void HostPathDevice::Dump(string::StringBuffer* string_buffer) {
+ }
+ 
+ Entry* HostPathDevice::ResolvePath(const std::string_view path) {
++  using namespace rex::graphics;  // T-010 counters
+   // The filesystem will have stripped our prefix off already, so the path will
+   // be in the form:
+   // some\PATH.foo
+   auto* resolved = root_entry_->ResolvePath(path);
+   if (resolved) {
++    PortVfsCount(kVfsTreeHit);
+     return resolved;
+   }
+ 
++  auto miss = [&]() -> Entry* {
++    PortVfsCount(kVfsMiss);
++    PortVfsMissPath(mount_path(), path);
++    return nullptr;
++  };
++
+   // Fallback to a lazy case-insensitive host lookup when an entry is missing
+   // from the in-memory tree (for example because casing differs on Linux).
+   auto* current_entry = static_cast<HostPathEntry*>(root_entry_.get());
+@@ -75,6 +109,32 @@ Entry* HostPathDevice::ResolvePath(const std::string_view path) {
+ 
+     auto* child = current_entry->GetChild(part);
+     if (!child) {
++      auto global_lock = global_critical_region_.Acquire();  // T-010: guards s_dir_cache
++      const bool use_cache = REXCVAR_GET(vfs_dir_listing_cache);
++
++      // T-010: a directory whose mtime is unchanged since it was listed can't
++      // hold a name the listing didn't have.
++      if (use_cache) {
++        auto it = s_dir_cache.find(current_entry);
++        if (it != s_dir_cache.end() && it->second.host_path == current_entry->host_path()) {
++          std::error_code ec;
++          auto mtime = std::filesystem::last_write_time(current_entry->host_path(), ec);
++          if (!ec && mtime == it->second.mtime) {
++            if (!it->second.folded_names.contains(rex::string::utf8_lower_ascii(part))) {
++              PortVfsCount(kVfsCacheNeg);
++              PortVfsMissPath(mount_path(), path);
++              return nullptr;
++            }
++            // Listed with a case-only match: fall through, the code below adds it.
++          } else {
++            s_dir_cache.erase(it);
++            PortVfsCount(kVfsCacheStale);
++          }
++        } else if (it != s_dir_cache.end()) {
++          s_dir_cache.erase(it);
++        }
++      }
++
+       // Stat the exact name first: enumerating a directory of hundreds of
+       // archives costs milliseconds a walk. Only casing mismatch reaches
+       // the scan below.
+@@ -83,26 +143,50 @@ Entry* HostPathDevice::ResolvePath(const std::string_view path) {
+       if (rex::filesystem::GetInfo(exact_path, &exact_info)) {
+         auto* exact_child = HostPathEntry::Create(this, current_entry, exact_path, exact_info);
+         if (!exact_child) {
+-          return nullptr;
++          return miss();
+         }
++        PortVfsCount(kVfsStatHit);
+         current_entry->children_.push_back(std::unique_ptr<Entry>(exact_child));
+         current_entry = static_cast<HostPathEntry*>(exact_child);
+         continue;
+       }
+ 
++      const uint64_t port_l0 = PortVfsNowNs();
+       auto child_infos = rex::filesystem::ListFiles(current_entry->host_path());
++      PortVfsListRecord(PortVfsNowNs() - port_l0);
++
++      if (use_cache) {
++        std::error_code ec;
++        auto mtime = std::filesystem::last_write_time(current_entry->host_path(), ec);
++        if (ec || std::filesystem::file_time_type::clock::now() - mtime < kRacyWindow) {
++          // Unreadable, or changed too recently to trust the same mtime tick.
++          PortVfsCount(kVfsCacheStale);
++        } else {
++          if (s_dir_cache.size() >= kDirCacheMax) {
++            s_dir_cache.clear();
++          }
++          DirListingCache entry{current_entry->host_path(), mtime, {}};
++          entry.folded_names.reserve(child_infos.size());
++          for (const auto& info : child_infos) {
++            entry.folded_names.insert(rex::string::utf8_lower_ascii(rex::path_to_utf8(info.name)));
++          }
++          s_dir_cache.insert_or_assign(current_entry, std::move(entry));
++        }
++      }
++
+       auto match = std::find_if(child_infos.begin(), child_infos.end(), [&](const auto& info) {
+         return rex::string::utf8_equal_case(rex::path_to_utf8(info.name), part);
+       });
+       if (match == child_infos.end()) {
+-        return nullptr;
++        return miss();
+       }
+ 
+       auto new_child = HostPathEntry::Create(this, current_entry,
+                                              current_entry->host_path() / match->name, *match);
+       if (!new_child) {
+-        return nullptr;
++        return miss();
+       }
++      PortVfsCount(kVfsListHit);
+       child = new_child;
+       current_entry->children_.push_back(std::unique_ptr<Entry>(new_child));
+     }
+diff --git a/src/filesystem/port_vfs_stats.cpp b/src/filesystem/port_vfs_stats.cpp
+new file mode 100644
+index 0000000..91525ca
+--- /dev/null
++++ b/src/filesystem/port_vfs_stats.cpp
+@@ -0,0 +1,112 @@
++/**
++ * T-010 (H-VFS1): VFS lookup counters.
++ */
++#include "port_vfs_stats.h"
++
++#include <algorithm>
++#include <atomic>
++#include <mutex>
++#include <string>
++#include <unordered_map>
++#include <utility>
++#include <vector>
++
++#include <rex/logging.h>
++
++namespace rex::graphics {
++
++namespace {
++struct PortVfsTimer {
++  std::atomic<uint64_t> n{0}, ns{0}, max_ns{0};
++  void Add(uint64_t v) {
++    n.fetch_add(1, std::memory_order_relaxed);
++    ns.fetch_add(v, std::memory_order_relaxed);
++    uint64_t prev = max_ns.load(std::memory_order_relaxed);
++    while (v > prev && !max_ns.compare_exchange_weak(prev, v, std::memory_order_relaxed)) {
++    }
++  }
++};
++PortVfsTimer s_res;
++PortVfsTimer s_list;
++std::atomic<uint64_t> s_events[kVfsEventCount];
++std::atomic<bool> s_cache_on{true};
++
++constexpr size_t kMissPathMax = 64;
++std::mutex s_miss_mutex;
++std::unordered_map<std::string, uint32_t> s_miss_paths;
++uint64_t s_miss_total = 0;
++uint64_t s_miss_dropped = 0;
++}  // namespace
++
++void PortVfsResolveRecord(uint64_t ns) { s_res.Add(ns); }
++void PortVfsListRecord(uint64_t ns) { s_list.Add(ns); }
++
++void PortVfsCount(PortVfsEvent e) {
++  if (e < kVfsEventCount) s_events[e].fetch_add(1, std::memory_order_relaxed);
++}
++
++void PortVfsSetCacheEnabled(bool on) { s_cache_on.store(on, std::memory_order_relaxed); }
++
++void PortVfsMissPath(std::string_view device_mount, std::string_view rel_path) {
++  std::string key;
++  key.reserve(device_mount.size() + rel_path.size());
++  key.append(device_mount);
++  key.append(rel_path);
++  std::lock_guard<std::mutex> lock(s_miss_mutex);
++  ++s_miss_total;
++  auto it = s_miss_paths.find(key);
++  if (it != s_miss_paths.end()) {
++    ++it->second;
++  } else if (s_miss_paths.size() < kMissPathMax) {
++    s_miss_paths.emplace(std::move(key), 1u);
++  } else {
++    ++s_miss_dropped;
++  }
++}
++
++void PortVfsLogWindow(float f_count) {
++  const float fc = f_count > 0.0f ? f_count : 1.0f;
++  auto take = [](std::atomic<uint64_t>& a) { return a.exchange(0, std::memory_order_relaxed); };
++  const uint64_t res_n = take(s_res.n), res_ns = take(s_res.ns), res_max = take(s_res.max_ns);
++  const uint64_t list_n = take(s_list.n), list_ns = take(s_list.ns),
++                 list_max = take(s_list.max_ns);
++  uint64_t ev[kVfsEventCount];
++  for (size_t i = 0; i < kVfsEventCount; ++i) ev[i] = take(s_events[i]);
++
++  std::vector<std::pair<std::string, uint32_t>> top;
++  uint64_t miss_total, miss_dropped;
++  {
++    std::lock_guard<std::mutex> lock(s_miss_mutex);
++    top.assign(s_miss_paths.begin(), s_miss_paths.end());
++    miss_total = s_miss_total;
++    miss_dropped = s_miss_dropped;
++    s_miss_paths.clear();
++    s_miss_total = 0;
++    s_miss_dropped = 0;
++  }
++  if (f_count <= 0.0f) return;
++
++  REXLOG_INFO(
++      "[port-vfs] res=#{:.1f}/f {:.2f}ms/f max={:.1f} | tree={:.1f}/f stat={:.1f}/f "
++      "list=#{:.2f}/f {:.2f}ms/f max={:.1f} list_hit={} | cache_neg={:.1f}/f stale={} "
++      "miss={:.1f}/f | cache={}",
++      res_n / fc, res_ns / 1e6 / fc, res_max / 1e6, ev[kVfsTreeHit] / fc, ev[kVfsStatHit] / fc,
++      list_n / fc, list_ns / 1e6 / fc, list_max / 1e6, ev[kVfsListHit], ev[kVfsCacheNeg] / fc,
++      ev[kVfsCacheStale], ev[kVfsMiss] / fc,
++      s_cache_on.load(std::memory_order_relaxed) ? "on" : "off");
++
++  if (miss_total == 0) return;
++  std::sort(top.begin(), top.end(),
++            [](const auto& a, const auto& b) { return a.second > b.second; });
++  std::string line;
++  const size_t shown = std::min<size_t>(top.size(), 5);
++  for (size_t i = 0; i < shown; ++i) {
++    line += " | ";
++    line += std::to_string(top[i].second);
++    line += "x ";
++    line += top[i].first;
++  }
++  REXLOG_INFO("[port-vfs-miss] n={} dropped={}{}", miss_total, miss_dropped, line);
++}
++
++}  // namespace rex::graphics
+diff --git a/src/filesystem/port_vfs_stats.h b/src/filesystem/port_vfs_stats.h
+new file mode 100644
+index 0000000..105258a
+--- /dev/null
++++ b/src/filesystem/port_vfs_stats.h
+@@ -0,0 +1,38 @@
++/**
++ * T-010 (H-VFS1): VFS lookup counters. Private to librexruntime (src/, not include/).
++ * Instrumentation only.
++ */
++#pragma once
++
++#include <chrono>
++#include <cstdint>
++#include <string_view>
++
++namespace rex::graphics {
++
++enum PortVfsEvent : uint8_t {
++  kVfsTreeHit = 0,  // found in the in-memory entry tree
++  kVfsStatHit,      // exact-name stat found it
++  kVfsListHit,      // directory listing found a case-only match
++  kVfsCacheNeg,     // miss answered from the listing cache (no listing)
++  kVfsCacheStale,   // cache entry rejected or not stored (mtime changed / racy / error)
++  kVfsMiss,         // HostPathDevice::ResolvePath returned nullptr
++  kVfsEventCount
++};
++
++inline uint64_t PortVfsNowNs() {
++  return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                      std::chrono::steady_clock::now().time_since_epoch())
++                      .count());
++}
++
++void PortVfsResolveRecord(uint64_t ns);  // VirtualFileSystem::ResolvePath (lock held)
++void PortVfsListRecord(uint64_t ns);     // ListFiles inside HostPathDevice::ResolvePath
++void PortVfsCount(PortVfsEvent e);
++void PortVfsMissPath(std::string_view device_mount, std::string_view rel_path);
++void PortVfsSetCacheEnabled(bool on);  // reported as cache=on/off
++
++// Window lines [port-vfs] / [port-vfs-miss]; called from librexgpu-xenos's [port-perf] window.
++void PortVfsLogWindow(float f_count);
++
++}  // namespace rex::graphics
+diff --git a/src/filesystem/virtual_file_system.cpp b/src/filesystem/virtual_file_system.cpp
+index a1b4dad..7642d88 100644
+--- a/src/filesystem/virtual_file_system.cpp
++++ b/src/filesystem/virtual_file_system.cpp
+@@ -15,6 +15,8 @@
+ 
+ #include <rex/filesystem/devices/host_path_entry.h>
+ 
++#include "port_vfs_stats.h"  // T-010
++
+ REXCVAR_DEFINE_BOOL(allow_game_relative_writes, false, "Filesystem",
+                     "Not useful to non-developers. Allows code to write to paths "
+                     "relative to game://. Used for "
+@@ -102,8 +104,17 @@ bool VirtualFileSystem::ResolveSymbolicLink(const std::string_view path, std::st
+   return was_resolved;
+ }
+ 
++namespace {
++// T-010: times VirtualFileSystem::ResolvePath while the global lock is held.
++struct PortVfsResolveScope {
++  uint64_t t0 = rex::graphics::PortVfsNowNs();
++  ~PortVfsResolveScope() { rex::graphics::PortVfsResolveRecord(rex::graphics::PortVfsNowNs() - t0); }
++};
++}  // namespace
++
+ Entry* VirtualFileSystem::ResolvePath(const std::string_view path) {
+   auto global_lock = global_critical_region_.Acquire();
++  PortVfsResolveScope port_vfs_scope;  // T-010, declared after the lock so it ends first
+ 
+   // Resolve relative paths
+   auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..e164038 100644
+index a744375..5f71d62 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,18 @@
@@ -1177,7 +1545,7 @@ index a744375..e164038 100644
                      "Refresh page-valid state from GPU-written memory at frame end. "
                      "Disable for minor CPU overhead reduction, but may break memory coherency.")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
-@@ -80,12 +95,175 @@ REXCVAR_DEFINE_BOOL(async_shader_compilation, true, "GPU",
+@@ -80,12 +95,176 @@ REXCVAR_DEFINE_BOOL(async_shader_compilation, true, "GPU",
                      "pipelines are being prepared.")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
@@ -1202,6 +1570,7 @@ index a744375..e164038 100644
 +void PortPerfLogGpuFrames();                              // T-007
 +void PortPerfLogRpEndSites(float f_count);                // T-007
 +void PortLockLogWindow(float f_count);                    // T-009, defined in librexruntime
++void PortVfsLogWindow(float f_count);                     // T-010, defined in librexruntime
 +std::atomic<uint64_t> g_port_perf_cp_idle_us{0};
 +std::atomic<uint64_t> g_port_perf_memexport_draws{0};
 +std::atomic<uint64_t> g_port_perf_memexport_full{0};
@@ -1353,7 +1722,7 @@ index a744375..e164038 100644
  ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
    if (value == "fast") {
      return ReadbackResolveMode::kFast;
-@@ -99,6 +277,137 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
+@@ -99,6 +278,137 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
    return ReadbackResolveMode::kDisabled;
  }
  
@@ -1491,15 +1860,15 @@ index a744375..e164038 100644
  }  // namespace
  
  CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
-@@ -116,6 +425,7 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
+@@ -116,6 +426,7 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103u-lockhold date={} time={}", __DATE__, __TIME__);
++  REXGPU_INFO("[port-build] build_tag=R103v-vfscache date={} time={}", __DATE__, __TIME__);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
    // VdGetCurrentDisplayGamma.
-@@ -211,17 +521,19 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -211,17 +522,19 @@ void CommandProcessor::WorkerThreadMain() {
      }
  
      uint32_t write_ptr_index = write_ptr_index_.load();
@@ -1522,7 +1891,7 @@ index a744375..e164038 100644
            rex::thread::Wait(write_ptr_index_event_.get(), true,
                              std::chrono::milliseconds(wait_time_ms));
          }
-@@ -230,22 +542,34 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -230,22 +543,34 @@ void CommandProcessor::WorkerThreadMain() {
          loop_count++;
          write_ptr_index = write_ptr_index_.load();
        } while (worker_running_ && pending_fns_.empty() &&
@@ -1566,7 +1935,7 @@ index a744375..e164038 100644
      }
  
      // FIXME: We're supposed to process the WAIT_UNTIL register at this point,
-@@ -312,12 +636,16 @@ bool CommandProcessor::SetupContext() {
+@@ -312,12 +637,16 @@ bool CommandProcessor::SetupContext() {
  void CommandProcessor::ShutdownContext() {}
  
  void CommandProcessor::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
@@ -1583,7 +1952,7 @@ index a744375..e164038 100644
    // CP_RB_RPTR_ADDR Ring Buffer Read Pointer Address 0x70C
    // ptr = RB_RPTR_ADDR, pointer to write back the address to.
    read_ptr_writeback_ptr_ = ptr;
-@@ -614,27 +942,36 @@ void CommandProcessor::ReturnFromWait() {}
+@@ -614,27 +943,36 @@ void CommandProcessor::ReturnFromWait() {}
  
  uint32_t CommandProcessor::ExecutePrimaryBuffer(uint32_t read_index, uint32_t write_index) {
    SCOPE_profile_cpu_f("gpu");
@@ -1627,7 +1996,7 @@ index a744375..e164038 100644
  
    // Execute commands!
    memory::RingBuffer reader(memory_->TranslatePhysical(ptr), count * sizeof(uint32_t));
-@@ -643,20 +980,20 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
+@@ -643,20 +981,20 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
      if (!ExecutePacket(&reader)) {
        // Return up a level if we encounter a bad packet.
        REXGPU_ERROR("**** INDIRECT RINGBUFFER: Failed to execute packet.");
@@ -1650,7 +2019,7 @@ index a744375..e164038 100644
        break;
      }
    } while (reader.read_count());
-@@ -674,10 +1011,16 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
+@@ -674,10 +1012,16 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
    }
  
    switch (packet_type) {
@@ -1669,7 +2038,7 @@ index a744375..e164038 100644
      case 0x02:
        return ExecutePacketType2(reader, packet);
      case 0x03:
-@@ -695,9 +1038,14 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
+@@ -695,9 +1039,14 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
  
    uint32_t count = ((packet >> 16) & 0x3FFF) + 1;
    if (reader->read_count() < count * sizeof(uint32_t)) {
@@ -1687,7 +2056,7 @@ index a744375..e164038 100644
    }
  
    uint32_t base_index = (packet & 0x7FFF);
-@@ -714,6 +1062,15 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
+@@ -714,6 +1063,15 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
  bool CommandProcessor::ExecutePacketType1(memory::RingBuffer* reader, uint32_t packet) {
    // Type-1 packet.
    // Contains two registers of data. Type-0 should be more common.
@@ -1703,7 +2072,7 @@ index a744375..e164038 100644
    uint32_t reg_index_1 = packet & 0x7FF;
    uint32_t reg_index_2 = (packet >> 11) & 0x7FF;
    uint32_t reg_data_1 = reader->ReadAndSwap<uint32_t>();
-@@ -736,9 +1093,14 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -736,9 +1094,14 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
    auto data_start_offset = reader->read_offset();
  
    if (reader->read_count() < count * sizeof(uint32_t)) {
@@ -1721,7 +2090,7 @@ index a744375..e164038 100644
    }
  
    // & 1 == predicate - when set, we do bin check to see if we should execute
-@@ -752,6 +1114,16 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -752,6 +1115,16 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      }
    }
  
@@ -1738,7 +2107,7 @@ index a744375..e164038 100644
    bool result = false;
    switch (opcode) {
      case PM4_ME_INIT:
-@@ -760,19 +1132,30 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -760,19 +1133,30 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      case PM4_NOP:
        result = ExecutePacketType3_NOP(reader, packet, count);
        break;
@@ -1773,7 +2142,7 @@ index a744375..e164038 100644
      case PM4_REG_RMW:
        result = ExecutePacketType3_REG_RMW(reader, packet, count);
        break;
-@@ -797,24 +1180,42 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -797,24 +1181,42 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      case PM4_EVENT_WRITE_ZPD:
        result = ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
        break;
@@ -1822,7 +2191,7 @@ index a744375..e164038 100644
      case PM4_IM_LOAD:
        result = ExecutePacketType3_IM_LOAD(reader, packet, count);
        break;
-@@ -881,8 +1282,8 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -881,8 +1283,8 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
  
      default:
        REXGPU_INFO("Unimplemented GPU OPCODE: 0x{:02X}\t\tCOUNT: {}\n", opcode, count);
@@ -1832,7 +2201,7 @@ index a744375..e164038 100644
        break;
    }
  
-@@ -913,9 +1314,15 @@ bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader, uint32
+@@ -913,9 +1315,15 @@ bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader, uint32
  bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader, uint32_t packet,
                                                      uint32_t count) {
    SCOPE_profile_cpu_f("gpu");
@@ -1848,7 +2217,7 @@ index a744375..e164038 100644
    for (int n = 0; n < 6; n++) {
      if (cpu_mask & (1 << n)) {
        if (graphics_system_) {
-@@ -958,6 +1365,262 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
+@@ -958,6 +1366,263 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
    uint32_t frontbuffer_height = reader->ReadAndSwap<uint32_t>();
    reader->AdvanceRead((count - 4) * sizeof(uint32_t));
  
@@ -2018,6 +2387,7 @@ index a744375..e164038 100644
 +        PortPerfLogRpEndSites(f_count);  // T-007
 +        PortPerfLogUploads(f_count);     // T-008
 +        PortLockLogWindow(f_count);      // T-009
++        PortVfsLogWindow(f_count);       // T-010
 +#if defined(__linux__) || defined(__ANDROID__)
 +        LogSystemSampler(window_sec);
 +#endif
@@ -2111,7 +2481,7 @@ index a744375..e164038 100644
    IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
  
    ++counter_;
-@@ -989,6 +1652,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -989,6 +1654,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
  
    bool is_memory = (wait_info & 0x10) != 0;
  
@@ -2123,7 +2493,7 @@ index a744375..e164038 100644
    bool matched = false;
    do {
      uint32_t value = 0;
-@@ -1030,15 +1698,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1030,15 +1700,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
          break;
      }
      if (!matched) {
@@ -2145,7 +2515,7 @@ index a744375..e164038 100644
          rex::thread::SyncMemory();
          ReturnFromWait();
  
-@@ -1052,6 +1720,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1052,6 +1722,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
      }
    } while (!matched);
  
@@ -2163,7 +2533,7 @@ index a744375..e164038 100644
    return true;
  }
  
-@@ -1291,82 +1970,86 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
+@@ -1291,82 +1972,86 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
    // when true, render conditionally based on query result
    // uint32_t viz_use = viz_query_condition & 0x100;
  

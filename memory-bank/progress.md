@@ -42,3 +42,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | Run 103t | Deployed + benchmark (`toohuman_023.log`), H-UP1 confirmed (CP blocked on the global lock), timer overhead ~2–4 ms idle | `run-103t` (both repos) |
 | T-009 | Lock hold timers by site (`[port-lock]`, `[port-lock-hold]`) + contended-only CP lock timer, tag `R103u-lockhold` | SDK `9fe5a95` |
 | Run 103u | Deployed + benchmark + simpleperf (`toohuman_024.log`, `run103u_perf_*.data`), lock holder = `VirtualFileSystem::ResolvePath` directory listing for missing files | `run-103u` (both repos) |
+| T-010 | mtime-checked directory-listing cache for VFS misses (H-VFS1 fix) + `[port-vfs]`/`[port-vfs-miss]`, cvar `vfs_dir_listing_cache`, tag `R103v-vfscache` | SDK `33f5b4e` |
