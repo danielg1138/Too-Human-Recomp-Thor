@@ -122,7 +122,7 @@ Success = no `error:` lines; both counts ≥ 1. Then deploy per `.clinerules/20-
 
 ## Run 103v plan
 1. Smoke (≤ 30 s): `thor_log.py pull --expect-tag R103v-vfscache`; `[port-vfs] … cache=on` prints; no `Failed to open`, no new `VFS: entry not found` storm compared with Run 103u.
-2. **Arm A, cache on (default):** user does the Run 103u route: attract → Start → main menu (~20 s) → load benchmark save → bridge idle ~30 s → combat ~40 s → pause. Then **save at a checkpoint and reload it** (file-behavior check).
+2. **Arm A, cache on (default):** user does the Run 103u route: attract → Start → main menu (~20 s) → load benchmark save → bridge idle ~30 s → combat ~40 s → pause → quit. **Don't go past the bridge.** File-behavior check (revised 2026-11-23): the game rewrote all four save files when the bridge loaded in Run 103u (device times 2026-11-22 23:51, bridge from 23:51:26), so loading the bridge already exercises the save write path (Hypothesis from timestamps). Check: save file times/md5 change during Arm A, and Arm B loads to the menu with no save error. Before the run the device save was backed up to `docs/history/save_backups/2026-11-23_thor_pre_run103v/`; restore it after the run with `adb push docs/history/save_backups/2026-11-23_thor_pre_run103v/B13EBABEBABEBABE /sdcard/toohuman/user/`.
 3. **Arm B, cache off, menu only:** relaunch with `--vfs_dir_listing_cache=false` added to the `am start` args, attract → Start → menu ~20 s. This gives the same-build A/B for the menu stutter and the miss counters without the cache.
 4. Pull the log after each arm, then force-stop right away (thermals).
 
@@ -135,7 +135,7 @@ Success = no `error:` lines; both counts ≥ 1. Then deploy per `.clinerules/20-
 | Combat lock-bound frames | Run 103u: 106 frames with `lockw` > 50 ms over the whole run (25.1 s) | Clearly fewer in Arm A on a matching combat segment (`draws/f` ~4,500–4,900) |
 | Idle not worse | Run 103u idle p50 50.0, hist 14/77/9 | Arm A idle p50 and histogram no worse |
 | VFS lock hold | Arm B `res max` | Arm A `res max` < 5 ms |
-| Behavior | — | Save and reload works; visuals identical (user); no new missing-file errors |
+| Behavior | — | Save files rewritten in Arm A (times/md5) and the next launch shows no save error; visuals identical (user); no new missing-file errors |
 
 If `res ms/f` stays high in Arm A (each miss still pays one directory `stat` on `/sdcard`), the next card is option (c) or a time-bounded negative cache, as its own run.
 
