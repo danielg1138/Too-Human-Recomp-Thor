@@ -36,3 +36,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | Run 103q | Deployed + benchmark (`toohuman_019.log`), H-PR2 confirmed (CP submit = queue-lock wait) | `run-103q` (both repos) |
 | T-006 | Present from a second graphics-family queue (H-PR2 fix), cvar `vulkan_separate_present_queue`, tag `R103r-presentq` | SDK `0f8084b` |
 | Run 103r | Deployed + benchmark (`toohuman_021.log`), lock wait gone, idle 67 ms frames 12% → 3% | `run-103r` (both repos) |
+| T-007 | Per-frame GPU time on spike frames (`[port-spike-gpu]`, `[port-perf-gpuf]`) + render-pass ends by call site (`[port-perf-rpend]`), tag `R103s-gpuframe` | SDK `ad7e186` |

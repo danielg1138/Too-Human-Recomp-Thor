@@ -115,3 +115,12 @@ For B: rank the sites by count per frame in idle and combat. Combat is expected 
 - Files changed:
 - Commands run + last lines of output:
 - Anything unexpected:
+
+### Filled in (Claude Code, 2026-11-22)
+- Files changed: `src/graphics/command_processor.cpp` (decls, frame mark, two log calls, build tag), `src/graphics/vulkan/command_processor.cpp` (GpuTimestampManager frame records + logs, site statics/counters, `EndRenderPass` count, 2 `rt_chg` + 2 `rt_bar` sites, 13 call sites), new `src/graphics/vulkan/port_rp_site.h`, and call sites in `shared_memory.cpp` (1), `render_target_cache.cpp` (5), `texture_cache.cpp` (4), `primitive_processor.cpp` (1). 25 tagged call sites in total.
+- Build: `cmake --build sdk/rexglue-sdk/out/build/android-arm64 --target rexruntime rexgpu-xenos -j8` linked `librexgpu-xenos.so` with no errors; `strings | grep -c` for the 4 markers = 4.
+- Review: every call site is wrapped as `{ PortRpSiteScope …; <same statement>; }`, which is still one statement inside unbraced `if`s. Nothing under `include/` changed. The unmarked count covers only valid timestamp pairs. Not yet run on the device.
+- Unexpected: none. SDK commit `ad7e186`.
+
+## Review
+APPROVED. Matches the card; instrumentation only. Deploy and smoke check are Run 103s.
