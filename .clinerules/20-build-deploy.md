@@ -21,10 +21,12 @@ cmp sdk/rexglue-sdk/out/linux-arm64/librexgpu-xenos.so port/android/app/src/main
 (cd port/android && JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ./gradlew assembleDebug)
 adb install -r port/android/app/build/outputs/apk/debug/app-debug.apk
 
-# 4. Launch (from scripts/android/thor_boot_profile.sh)
+# 4. Launch. No args needed: SDLActivity's built-in defaults are --game_data_root=/sdcard/toohuman/extracted
+#    --user_data_root=/sdcard/toohuman/user --gpu_plugin=xenos --log_flush_interval=1, plus /sdcard/toohuman/user/toohuman.toml.
 adb shell am force-stop com.toohuman.recomp
-adb shell "am start -n com.toohuman.recomp/org.libsdl.app.SDLActivity --es args '--game_data_root=/sdcard/toohuman/extracted --user_data_root=/sdcard/toohuman/user'"
+adb shell "am start -n com.toohuman.recomp/org.libsdl.app.SDLActivity"
 ```
+- **Launch args (confirmed 2026-11-23, Run 103v):** `--es args '…'` is silently ignored, because `SDLActivity.getArguments()` reads a string array. To change a cvar for one run, add `name = value` to the device `toohuman.toml` (pull a copy first, push it back after). `--esa args a,b,c` works too, but it replaces all four defaults, so repeat them.
 - Only relink `libmain.so` if `port/src/*.cpp` changed: `bash scripts/android/link_libmain.sh` (it needs `hooks.cpp.o` recompiled first in `port/out/build/android-arm64-release`; get the exact compile line with `ninja -C port/out/build/android-arm64-release -t commands CMakeFiles/toohuman.dir/src/hooks.cpp.o | tail -n 1`). Then copy `libmain.so` to jniLibs.
 - Android run logs (verified 2026-11-21): `/sdcard/toohuman/user/logs/toohuman_NNN.log`.
 - **Reading Thor logs: never read the raw ~2.5 MB log into context.** Use `scripts/android/thor_log.py` (parsing tested 2026-11-22 against the Run 102 log; the adb pull itself is not yet tested with the device):

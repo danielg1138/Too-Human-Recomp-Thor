@@ -41,6 +41,7 @@ Every run strictly adheres to:
 | **103s** | Instrumentation only (`R103s-gpuframe`, SDK `ad7e186`, T-007): per-frame GPU time (`[port-spike-gpu]`, `[port-perf-gpuf]`) + render-pass ends by call site (`[port-perf-rpend]`) | `toohuman_022.log`: `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,050–4,880 d/f), attract → main menu; cutscene from a different start point (~2,700 d/f, not compared) | `0.1b` 49.8 ms (gpu 48.1) · `0.1c` 66.7 ms (gpu 62.6); idle histogram matches 103r | **Idle 67 ms frames: GPU 48.7 ms vs 48.2 on normal frames, GPU idle gap ~1 ms on both.** Top render-pass end site: `shm_up` (UploadRanges), 38 of 82/f idle, 55 of 107/f combat. Menu stutter: frames 566–882 ms with GPU idle; CP `bind` 225 + `prim` 154 ms/frame | **H-PC1 and H-PC1b rejected** (the idle hitch isn't per-frame GPU time or a late submit); H-PC1c (vblank phase) is what's left. **103(b) done.** Attract → menu stutter located: CP-side, same signature as H-P2'. |
 | **103t** | Instrumentation only (`R103t-upload`, SDK `70d8074`, T-008): shared-memory request/upload/lock/watch timers, CP CPU per frame (`[port-perf-up]`, new `[port-spike]` fields) | `toohuman_023.log`: attract → main menu (Start ~23:21:00), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,040–4,900 d/f) | `0.1b` 49.9 ms (gpu 48.2) · `0.1c` 66.4 ms (gpu 61.5); **idle 67 ms frames 3% → 9% (timer overhead, CP busy 27.3 → 32.7)** | **Long frames wait on `global_critical_region` inside `SharedMemory::RequestRanges`:** menu window `lockw=167.35ms` of `req=169.3ms` per frame = `prim` 58.0 + `bind` 113.0. Lock waits are 60% of combat long-frame time (5.8 of 9.8 s). Uploads, re-protect and pool ≈ 0 | **H-UP1 confirmed** (CP blocked on the global lock); H-UP2/3/4 rejected for spikes. Overhead check **failed** in idle (user: "slightly more sluggish"). Next: who holds the lock, with cheaper timers. |
 | **103u** | Instrumentation + profiler (`R103u-lockhold`, SDK `9fe5a95`, T-009): lock hold timers (`[port-lock]`, `[port-lock-hold]`), contended-only CP lock timer, simpleperf on/off-CPU captures over the menu stutter and combat | `toohuman_024.log`, `run103u_perf_{menu,combat}.data`: attract → menu (Start ~23:50:50), `0.1b` idle (4,305 d/f), `0.1c` combat | `0.1b` 50.0 ms (gpu 48.3), idle 67 ms frames 9% (overhead still +3.4 ms CP) | **Lock holder found:** `VirtualFileSystem::ResolvePath` holds the global lock while `HostPathDevice::ResolvePath` lists host directories (`getdents64`) for missing files, called from the game's `NtQueryFullAttributesFile`. Menu: 70.7% of 20 s on one game thread; CP blocked in `recursive_mutex::lock` 55% of the same 20 s. Timed library sites never held > 28 ms | **H-UP1a confirmed for the menu (profiler + code)**, majority of combat waits (~2.4 of 3.0 s). Next: fix card for the uncached missing-file lookup. Overhead check failed again (milder). |
+| **103v** | Performance fix (`R103v-vfscache`, SDK `33f5b4e`, T-010): mtime-checked directory-listing cache for VFS misses, cvar `vfs_dir_listing_cache`, `[port-vfs]` counters | `toohuman_026.log` (Arm A, cache on): attract → menu (Start ~00:44:00) → `0.1b` Bridge Idle (4,305 d/f) → `0.1c` Bridge Combat (4,470–4,980 d/f); `toohuman_028.log` (Arm B, cache off): attract → menu (Start ~00:54:00) | `0.1b` 50.0 ms (gpu 48.1) · `0.1c` 66.5 ms (gpu 60.6) | **H-VFS1 confirmed (A/B):** the game looks up `.zzz` files that don't exist in the game root; each miss listed the root (145–166 ms under the global lock). Menu after Start: cache off 31 frames > 100 ms (max 1,233 ms), 20 lock-bound (4.6 s); cache on 1 frame > 100 ms (134 ms), 0 lock-bound | **Fixed (menu stutter, combat lock spikes).** Whole Arm A run: 0 frames with `lockw` > 50 ms (Run 103u: 106). Idle 67 ms frames 9% → 4%. Combat stays GPU-bound (~61 ms). Saves still write and load. Next: H-PC1c. |
 
 ---
 
@@ -1168,6 +1169,54 @@ Every run strictly adheres to:
   4. **Fix candidates (performance, own run each, behavior must stay the same):** (a) a negative-lookup cache in `HostPathDevice` (remember misses per directory; clear on `CreateEntry`/delete); (b) cache each directory's listing once; (c) don't hold the global lock during host I/O in `ResolvePath`. (a) or (b) first, because they don't change locking.
   5. **Overhead check failed again (milder):** see above. The fix run must be built without T-008's per-call counters (or with them proven cheap), so its idle numbers are comparable.
   6. **User observation:** none reported on visuals; the plan was adjusted so they didn't have to message mid-combat. Temperature 63–84.4 °C (combat capture peak).
+
+---
+
+### Run 103v: Directory-Listing Cache for VFS Misses (`R103v-vfscache`)
+- **Context:** card T-010 (`tasks/done/T-010-vfs-dir-listing-cache.md`). Performance change, visually invariant, plus `[port-vfs]` / `[port-vfs-miss]` counters. SDK `33f5b4e`. T-008/T-009 counters still in, so Run 103u is the matching baseline. Deployed 2026-11-23 00:32 (jniLibs, install copy and APK libs checked with `cmp`). Save backed up first to `docs/history/save_backups/2026-11-23_thor_pre_run103v/` and restored after each arm (md5 checked).
+- **Hypothesis tested:** *H-VFS1*: the game repeatedly looks up files that don't exist; each miss lists a whole host directory under `global_critical_region`, and that is the lock holder behind the menu stutter and the combat lock-bound frames (Run 103u).
+- **Fix:** on a miss, `HostPathDevice::ResolvePath` remembers the directory's case-folded names and answers later misses from them while the directory mtime is unchanged (one `stat` instead of a listing). Directories changed < 2 s before listing aren't cached. Found-path behavior unchanged.
+- **Runs:** `toohuman_025.log` aborted (the Thor slept: `reason=lid_switch`, `SW_LID -> CLOSED` at 00:38:37, not used). Arm A `toohuman_026.log` (cache on), user: Start 00:44, Continue Campaign 00:44:30, combat 00:45, paused 00:46. Arm B `toohuman_028.log` (cache off), user: skipped intro movies late in 00:53, Start 00:54, menu only. `toohuman_027.log` is a first Arm B attempt that still had `cache=on` (see the launch-args finding below; not used).
+- **Smoke check:** `[port-build] build_tag=R103v-vfscache date=Nov 23 2026 time=00:11:26`; `[port-vfs] … cache=on` (Arm A) / `cache=off` (Arm B); no `Failed to open` / `VK_ERROR`.
+- **Measurement A, menu after Start (verbatim, prefix trimmed):**
+  ```text
+  Arm B, cache off (toohuman_028.log):
+  [00:54:02.026] [port-spike] frame=1084 dt=1108.4ms draws=2282 pso_new=0 interp=76 susp=0 io_reads=8(0KB) | cp_cpu=315.0ms up#=58 up=268KB up_ms=1.2 lockw=678.7ms watch=1.0ms pool=0.0ms conv#=0
+  [00:54:03.259] [port-spike] frame=1085 dt=1233.0ms draws=2172 pso_new=0 interp=75 susp=0 io_reads=10(0KB) | cp_cpu=182.0ms up#=62 up=336KB up_ms=1.4 lockw=941.1ms watch=0.9ms pool=0.0ms conv#=0
+  [00:54:04.176] [port-vfs] res=#27.0/f 1049.18ms/f max=166.0 | tree=18.0/f stat=0.0/f list=#9.00/f 1032.91ms/f max=164.2 list_hit=0 | cache_neg=0.0/f stale=0 miss=9.0/f | cache=off
+  [00:54:02.026] [port-vfs-miss] n=9 dropped=0 | 1x \Device\Harddisk0\Partition1\pla001_aug_human1_head.zzz | 1x \Device\Harddisk0\Partition1\pla001_aug_human1_boots.zzz | 1x \Device\Harddisk0\Partition1\pla001_aug_assault9_torso.zzz | …
+  Arm A, cache on (toohuman_026.log):
+  [00:44:01.525] [port-vfs] res=#2.8/f 0.16ms/f max=0.4 | tree=1.9/f stat=0.0/f list=#0.00/f 0.00ms/f max=0.0 list_hit=0 | cache_neg=0.9/f stale=0 miss=0.0/f | cache=on
+  [00:44:01.525] [port-vfs-miss] n=60 dropped=0 | 2x \Device\Harddisk0\Partition1\pla001_aug_human4_shoulders.zzz | 2x \Device\Harddisk0\Partition1\pla001_aug_human4_leggings.zzz | …
+  [00:44:33.470] [port-spike] frame=4033 dt=133.5ms draws=1701 pso_new=0 interp=0 susp=0 io_reads=2(35KB) | cp_cpu=43.4ms up#=26 up=132KB up_ms=0.4 lockw=0.8ms watch=0.5ms pool=0.0ms conv#=0
+  ```
+  | Menu, Start → +45 s | Arm B (cache off) | Arm A (cache on) | Run 103u (profiler running) |
+  |---|---|---|---|
+  | `[port-spike]` frames > 100 ms | 31 (max 1,233 ms) | 1 (134 ms) | 86 |
+  | frames with `lockw` > 50 ms | 20 (4.6 s) | 0 | — |
+  | listing time under lock | up to 1,033 ms/f in a window | 0 | — |
+- **Measurement B, boot (same lines, first window):** Arm B `list=#1.19/f 90.26ms/f max=145.5`; Arm A `list=#0.03/f 2.29ms/f max=138.4`, then 0. Arm A listed the game root twice in the whole run, both at boot; every later miss came from the cache (`cache_neg`, `stale=0`). Longest `ResolvePath` lock hold after boot: 6.0 ms.
+- **Measurement C, bridge (Arm A vs Run 103u, same counters):**
+  ```text
+  [00:44:45.741] [port-perf] frames=41 p50=50.0ms p90=50.7ms p99=50.9ms max=67.0ms gpu=48.1ms(span=48.1ms #41) cp_idle=7ms draws=176505(4305/f) … pm4=48.5ms (prim=2.2 tex=3.0 rt=0.7 pipe=0.6 bind=3.9 draw=0.5 res=0.3)
+  [00:45:30.291] [port-perf] frames=33 p50=66.5ms p90=67.2ms p99=67.5ms max=67.5ms gpu=60.6ms(span=60.6ms #33) cp_idle=8ms draws=151759(4598/f) … pm4=61.0ms (prim=2.2 tex=3.6 rt=0.8 pipe=0.8 bind=5.2 draw=0.5 res=0.4)
+  ```
+  | | Run 103u | Run 103v Arm A |
+  |---|---|---|
+  | Idle (4,305 d/f) p50 / gpu | 50.0 / 48.3 | 50.0 / 48.1 |
+  | Idle CP busy (median windows) | 30.3–31.8 ms | 28.3–28.7 ms |
+  | Idle histogram ≤34 / ≤50 / ≤67 | 14% / 77% / 9% | 9% / 87% / 4% |
+  | Combat frames > 100 ms | 7 in 40 s | 0 in 60 s |
+  | Combat frames > 75 ms | 21 in 40 s | 12 in 60 s |
+  | Frames with `lockw` > 50 ms, whole run | 106 (25.1 s) | 0 |
+- **File behavior:** Arm A rewrote all four save files when the bridge loaded (00:44, new md5). Arm B then booted to the menu from that save with no save/content errors. Backup restored after the run (md5 matches).
+- **Launch-args finding (code, confirmed by Arm B attempt 1):** `SDLActivity.getArguments()` reads `getStringArrayExtra("args")`, but the documented launch passes `--es args '…'` (a string), so the extra is ignored and the built-in defaults (`--game_data_root=/sdcard/toohuman/extracted --user_data_root=/sdcard/toohuman/user --gpu_plugin=xenos --log_flush_interval=1`) plus `/sdcard/toohuman/user/toohuman.toml` are used. Past runs got the right paths anyway (same values). `toohuman_027.log` passed `--vfs_dir_listing_cache=false` and still printed `cache=on`. Arm B set the cvar in the device `toohuman.toml` for one launch instead (restored after; `grep -c vfs_dir` = 0).
+- **Verdict:**
+  1. **H-VFS1 confirmed (same-build A/B):** the game asks for `.zzz` files in the game root that don't exist (menu/gear/level assets such as `engine.zzz`, `pla001_aug_*.zzz`, `zzzgroup.gNN`), mostly distinct names, each listed once. Each miss listed the root directory (~140–166 ms on `/sdcard`) under the global lock. That was the menu stutter and the combat lock-bound frames.
+  2. **Fix works:** menu frames > 100 ms 31 → 1, lock-bound frames 20 → 0 (menu) and 106 → 0 (whole run vs Run 103u). Idle 67 ms frames 9% → 4%.
+  3. **Remaining combat long frames (12 > 75 ms, none > 100 ms) are not lock-bound** (`lockw` ≤ 11.7 ms on every spike). Combat stays GPU-span-limited (~61 ms).
+  4. **T-008/T-009 overhead still in the build** (~2–3 ms CP in idle). Removing it is its own small card.
+  5. **User observation:** none given on visuals or feel yet (to ask). The device slept once from the lid sensor (aborted `toohuman_025.log`).
 
 ---
 

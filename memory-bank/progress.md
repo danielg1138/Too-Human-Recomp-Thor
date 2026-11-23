@@ -5,7 +5,7 @@
 |---|---|
 | M0 measurement foundation (histogram, spike log, GPU validation, per-pass timing, system sampler) | ✅ Done (Run 102 build `M0-telemetry-v2`) |
 | M1 attribution | ✅ Done, re-audited 2026-11-09 |
-| Run 103 instrumentation | 🟡 (a) done: CP split + presenter timers (Run 103a, `run-103`), paint-path timers located H-PR1 (Run 103a-3, `run-103a3`); (e) answered; H-PR1 fixed by T-004 (Run 103p, `run-103p`); H-PR2 confirmed by T-005 (Run 103q, `run-103q`) and fixed by T-006 (Run 103r, `run-103r`); H-PC1/H-PC1b rejected and (b) done by T-007 (Run 103s, `run-103s`); (c) done by T-008 (Run 103t): H-UP1 confirmed; lock holder found by T-009 (Run 103u, `run-103u`): VFS missing-file lookups; next the H-VFS1 fix, then H-PC1c, (d) |
+| Run 103 instrumentation | 🟡 (a) done: CP split + presenter timers (Run 103a, `run-103`), paint-path timers located H-PR1 (Run 103a-3, `run-103a3`); (e) answered; H-PR1 fixed by T-004 (Run 103p, `run-103p`); H-PR2 confirmed by T-005 (Run 103q, `run-103q`) and fixed by T-006 (Run 103r, `run-103r`); H-PC1/H-PC1b rejected and (b) done by T-007 (Run 103s, `run-103s`); (c) done by T-008 (Run 103t): H-UP1 confirmed; lock holder found by T-009 (Run 103u, `run-103u`): VFS missing-file lookups; H-VFS1 fixed by T-010 (Run 103v, `run-103v`); next H-PC1c, (d) |
 | 104 CP cost reduction (only if CP busy >30 ms) | Pending 103 |
 | 105 `xfer` reduction | Pending 103 |
 | 106 render-pass splits (coalescing A/B, then top forced-end call site) | Pending 103 |
@@ -43,3 +43,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-009 | Lock hold timers by site (`[port-lock]`, `[port-lock-hold]`) + contended-only CP lock timer, tag `R103u-lockhold` | SDK `9fe5a95` |
 | Run 103u | Deployed + benchmark + simpleperf (`toohuman_024.log`, `run103u_perf_*.data`), lock holder = `VirtualFileSystem::ResolvePath` directory listing for missing files | `run-103u` (both repos) |
 | T-010 | mtime-checked directory-listing cache for VFS misses (H-VFS1 fix) + `[port-vfs]`/`[port-vfs-miss]`, cvar `vfs_dir_listing_cache`, tag `R103v-vfscache` | SDK `33f5b4e` |
+| Run 103v | Deployed + A/B (`toohuman_026.log` cache on, `toohuman_028.log` cache off), H-VFS1 confirmed and fixed: menu > 100 ms frames 31 → 1, lock-bound frames 106 → 0 | `run-103v` (both repos) |
