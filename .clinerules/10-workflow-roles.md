@@ -19,6 +19,7 @@ The older Cline split (OpenRouter Claude as Plan, local Qwen as Act) is optional
    - Commit after every reviewed card. Pushing needs the user's OK.
 
 ## Per run on the Thor
+0. Device snapshot before the run: `bash scripts/android/thor_snapshot.sh run_NNN` (settings, CPU caps, cpusets, `core_ctl`, WALT tunables, `top`). If a session comes out slow (idle CP busy ≥ 29.5 ms, `cp_idle` ≥ 15 ms), snapshot again before rebooting the Thor (Run 103z-2: a reboot restored the fast rate).
 1. Deploy with `20-build-deploy.md` (copy `.so` files, `cmp`, Gradle with `JAVA_HOME`, `adb install -r`, check the libs inside the APK).
 2. Smoke check within ~30 s of launch, then again after boot: `python3 scripts/android/thor_log.py pull --expect-tag <tag>`. Never read a raw log into context.
 3. The user plays the benchmark segments and reports when done, with rough times per segment and what they saw.
