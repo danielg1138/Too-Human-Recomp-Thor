@@ -1478,7 +1478,10 @@ Every run strictly adheres to:
   2. **No frame-time change:** idle p50 49.9 ms and gpu 47.8–48.1 ms in all four launches (Run 103ab Arm A 49.9 / 48.0).
   3. **Save bug fixed:** `vkGetPipelineCacheData` is retried on `VK_INCOMPLETE` (up to 4 times, with 1 MB headroom); in `toohuman_044` the periodic save during creation succeeded.
   4. **Side observation (Hypothesis, not measured):** cold-with-cache (112 s) was faster than cache-off (158 s) even with nothing to reuse. Possibly temperature (45.7 vs 57.2 °C start) or the driver's in-memory cache helping within the batch. Not worth chasing: warm launches are the normal case.
-  5. **Not yet checked:** first-use stutter in new areas (new pipelines are now cached too, so the second visit should be smooth; Hypothesis). **User playtest checkpoint pending:** visuals and start time.
+  5. **User playtest checkpoint (`toohuman_045.log`, build `R103ac2-pcache`, 2026-11-27 15:29–15:36):** launched 15:29:41, `load=44333KB ok`, `wall=1.1s`, first window 15:29:52 (**11 s**). The user played bridge idle → combat (~15:31) → a new area → died (~15:34) → reloaded into the new area. **User: "No notable changes from how it's been before."** Session check FAST (menu `proc_cpu` 122.5%).
+     - New pipelines in the new area were cached as they appeared: periodic saves 44,361 → 44,415 → 44,917 → 44,949 KB (15:30:46 → 15:35:46).
+     - 12 frames > 100 ms, all with `pso_new=0` in `[port-spike]` (load transitions 15:30:14–15:30:33, the area change at 15:32:46 `draws=0` 233 ms, a 7,235-draw frame at 15:33:28 116 ms). None is a pipeline-creation stall. Bridge/combat band (4,528 d/f, 83 windows) p50 49.9, gpu 48.5; the new area 3,619 d/f p50 50.1, gpu 49.5.
+     - First-visit stutter from pipeline creation wasn't seen in this short playtest (Hypothesis: the second visit after the death used the pipelines cached on the first).
 
 ---
 
