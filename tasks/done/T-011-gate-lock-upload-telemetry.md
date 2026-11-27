@@ -1,7 +1,7 @@
 # T-011: Compile out the T-008/T-009 per-call counters (clean baseline build)
 
 **Run:** Run 103w (short, its own run)   **Type:** instrumentation removal (behavior and visuals unchanged)
-**Written by:** Claude Code, 2026-11-26   **Build tag:** `R103w-telemoff`   **Status:** awaiting user OK
+**Written by:** Claude Code, 2026-11-26   **Build tag:** `R103w-telemoff`   **Status:** approved by user 2026-11-26, implemented
 
 ## Goal
 T-008 (Run 103t) and T-009 (Run 103u) added per-call counters and timers to find the global-lock holder. That job is done (H-VFS1 fixed, Run 103v). Run 103u measured their cost at ~2–3 ms of CP time per frame in idle. It never measured which part costs what. Put every per-call part behind one compile-time switch per library, default **off**, so the deployed build is a clean baseline for H-PC1c and later GPU work. Turning a switch back on means rebuilding with it set to 1, with no code to restore.
@@ -80,6 +80,9 @@ Success = no `error:` lines, first count ≥ 1. The `[port-perf-up]` format stri
 If CP busy doesn't move, record that the counters were already cheap after T-010, and keep the build anyway as the baseline.
 
 ## Act report (filled in after the edit)
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+- Files changed (SDK): `src/graphics/port_upload_stats.h` (switch, no-op `PortShmCallerScope`, `PortUpTimedPerCall()`), `src/graphics/shared_memory.cpp` (watch timer → per-call, `RequestRanges` per-caller block gated, `[port-perf-up]` print gated after the resets), `src/graphics/vulkan/shared_memory.cpp` (upload/pool/valid/copy timers → per-call, `up_bytes_by` gated; `up_calls`/`up_bytes` kept), `src/graphics/primitive_processor.cpp` (conv counters gated, timer → per-call), `src/system/port_lock_stats.h` (switch, no-op `PortLockHoldScope` with the same signature), `src/system/port_lock_stats.cpp` (`[port-lock]` print gated after the resets), `src/graphics/command_processor.cpp` (build tag `R103w-telemoff`, `up_telem=`). No call-site edits in `xmemory.cpp` / `mmio_handler.cpp` / `xfile.cpp`; no `include/` changes.
+- Commands: Android build clean (no `error:`; one new `-Wunused-parameter` for `f_count` fixed). `strings … librexgpu-xenos.so | grep -c R103w-telemoff` = 1; `grep -c "port-perf-up\]"` = 0; `strings … librexruntime.so | grep -c "\[port-lock\]"` = 0. jniLibs, install copy and APK libs match (`cmp`).
+- Unexpected: none. `[port-spike]` `up_ms`/`watch`/`pool`/`conv#` now print 0 (their counters are compiled out); `cp_cpu`, `up#`, `up`, `lockw` still live.
+
+## Review (Claude Code, 2026-11-26)
+Diff matches the card. Same locks taken in the same places (`TryAcquire` + `lock()` unchanged); only counting changed. Both headers are private under `src/`; no generated code touched. Run 103w pending (Thor not connected yet).
