@@ -13,13 +13,14 @@
 #   --no-launch         don't launch: wait (10 min cap) for the game to be started by someone else
 #                       (AGI, so its capture layer is loaded), drive the same route, and hold bridge
 #                       idle until the process exits or --idle S elapses; then pull and restore.
+#   --attach            like --no-launch, but also accept a game that is already running
 # Writes port/out/thor-logs/<log>.bench.txt (phase times) and screenshots under port/out/thor-logs/shots/.
 # Input: raw evdev events on the real controller (adb `input` keyevents don't reach SDL's controller).
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 LABEL="${1:?usage: thor_bench.sh LABEL [options]}"; shift
-TAG=""; TOML_EXTRA=""; ATTRACT=60; IDLE=100; COOL=0; SESSION_ABORT=1; NO_LAUNCH=0
+TAG=""; TOML_EXTRA=""; ATTRACT=60; IDLE=100; COOL=0; SESSION_ABORT=1; NO_LAUNCH=0; NO_LAUNCH_ATTACH=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --tag) TAG="$2"; shift 2 ;;
@@ -29,6 +30,7 @@ while [ $# -gt 0 ]; do
     --cool) COOL=1; shift ;;
     --no-session-abort) SESSION_ABORT=0; shift ;;
     --no-launch) NO_LAUNCH=1; shift ;;
+    --attach) NO_LAUNCH=1; NO_LAUNCH_ATTACH=1; shift ;;
     *) echo "unknown option $1"; exit 64 ;;
   esac
 done
@@ -93,6 +95,8 @@ last_before=$(latest_log)
 if [ "$NO_LAUNCH" = 1 ]; then
   log "waiting for an external launch (AGI), 10 min cap ($START_TEMPS)"
   end=$(( $(date +%s) + 600 ))
+  # A launch that happened before this point (e.g. during the snapshot) counts too.
+  [ "$NO_LAUNCH_ATTACH" = 1 ] && adb shell pidof $PKG >/dev/null 2>&1 && last_before="(attach)"
   until [ "$(latest_log)" != "$last_before" ] && adb shell pidof $PKG >/dev/null 2>&1; do
     [ $(date +%s) -lt $end ] || abort "no external launch within 10 min"; sleep 3
   done
