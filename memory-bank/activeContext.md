@@ -1,8 +1,8 @@
 # Active Context (update after every run)
 
-**As of:** 2026-11-23 (Claude Code is the primary agent; the Cline Plan/Act split is optional, see `.clinerules/10-workflow-roles.md`)
-**Last completed run:** Run 103v, H-VFS1 fix: mtime-checked directory-listing cache (`toohuman_026.log` cache on, `toohuman_028.log` cache off, build `R103v-vfscache`, card T-010). See `RUN_LOG.md`.
-**Deployed build:** Android jniLibs and the installed APK match SDK commit `33f5b4e` (tag `run-103v`). It still carries the T-008/T-009 counters (~2–3 ms CP/frame in idle), so remove them before using it as a performance baseline.
+**As of:** 2026-11-26 (Claude Code is the primary agent; the Cline Plan/Act split is optional, see `.clinerules/10-workflow-roles.md`)
+**Last completed run:** Run 103w, T-011 per-call counters compiled out (`toohuman_029.log`, build `R103w-telemoff`). Idle CP busy 28.2 → 28.1 ms (no measurable change). See `RUN_LOG.md`.
+**Deployed build:** Android jniLibs and the installed APK match SDK commit `276c9fb` (tag `run-103w`, build `R103w-telemoff`). Clean baseline: T-008/T-009 per-call counters compiled out (`PORT_UPLOAD_TELEMETRY` / `PORT_LOCK_TELEMETRY` = 0).
 
 ## Where we are
 Every 3D benchmark segment on the Thor is still **GPU-span-limited**. Latest numbers, Run 103v Arm A (T-010 on): bridge idle p50 50.0 ms, gpu 48.1, CP busy 28.3–28.7, histogram 9/87/4 %; combat p50 66.5 ms, gpu 60.6, 0 frames > 100 ms; no lock-bound frames anywhere. Older table (Run 103a, matches Run 102):
@@ -29,8 +29,8 @@ Every 3D benchmark segment on the Thor is still **GPU-span-limited**. Latest num
 - 30 FPS needs GPU ≤30 ms: −18 ms idle, −30 to −34 ms combat. H-PR1 has to be fixed for any GPU win to reach the screen.
 
 ## Next step
-1. **T-011 approved and implemented (SDK `276c9fb`, 2026-11-26); jniLibs + APK built, not yet installed (Thor not connected). Next: Run 103w** (`tasks/done/T-011-gate-lock-upload-telemetry.md`, tag `R103w-telemoff`): compile out the T-008/T-009 per-call counters behind `PORT_UPLOAD_TELEMETRY` / `PORT_LOCK_TELEMETRY` (default 0); keep the contended-only `lockw` timer and `[port-spike]` format. Expected gain is small (Hypothesis ≤ 1 ms CP: Run 103v idle busy 28.3–28.7 vs Run 103s 27.9); the point is a clean baseline. Short run: bridge idle ~60 s + combat.
-2. H-PC1c card (vblank-relative timing of VdSwap / GPU completion) for the idle hitch. Then (d) `xfer` breakdown. After that, 105 (`xfer`) / 106 (render passes, start with `shm_up`) for GPU margin; 30 FPS needs GPU ≤ 30 ms (−18 ms idle, −32 ms combat).
+1. ~~T-011~~ done (Run 103w): idle CP busy 28.1 ms (IQR 27.7–28.5) vs 28.2 in Run 103v; histogram 8/87/4 %; 0 lock-bound frames. The counters were already cheap after T-010.
+2. **Next: H-PC1c card** (vblank-relative timing of VdSwap / GPU completion) for the idle hitch. Then (d) `xfer` breakdown. After that, 105 (`xfer`) / 106 (render passes, start with `shm_up`) for GPU margin; 30 FPS needs GPU ≤ 30 ms (−18 ms idle, −32 ms combat).
 2b. **Later, own run (user decision 2026-11-23, not bundled with the H-VFS1 fix): thermal measurement.** Add GPU load and GPU clock to `[port-perf-sys]` (first check whether the app can read the Adreno sysfs nodes on the Thor), and define a fixed thermal test (for example 5 min bridge idle from a cool start), because temperature varies ~10 °C between runs at the same load (idle 63–67 °C in Run 103r vs 72–78 °C in Run 103s). Hypothesis (not measured): heat is mostly the GPU busy ~48 of every 50 ms, plus the CP's `WAIT_REG_MEM` spin (CP thread 74–82% CPU vs ~28 ms of real work per frame; fix = M2c event wait). The user's priority list puts thermals above visual fidelity.
 3. Persisted `VkPipelineCache` (boot/first-use stutter) deferred to Run 107 as its own run; needs a pipeline-creation counter first (Rule 2).
 4. ~~Silicon Knights logo chug~~: resolved by T-010 (Run 103v A/B, user confirmed). Hypothesis (not measured): the video thread waited behind the VFS listings. The attract → menu stutter is resolved too.

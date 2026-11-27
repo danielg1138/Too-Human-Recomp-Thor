@@ -42,6 +42,7 @@ Every run strictly adheres to:
 | **103t** | Instrumentation only (`R103t-upload`, SDK `70d8074`, T-008): shared-memory request/upload/lock/watch timers, CP CPU per frame (`[port-perf-up]`, new `[port-spike]` fields) | `toohuman_023.log`: attract → main menu (Start ~23:21:00), `0.1b` Bridge Idle (4,305 d/f), `0.1c` Bridge Combat (4,040–4,900 d/f) | `0.1b` 49.9 ms (gpu 48.2) · `0.1c` 66.4 ms (gpu 61.5); **idle 67 ms frames 3% → 9% (timer overhead, CP busy 27.3 → 32.7)** | **Long frames wait on `global_critical_region` inside `SharedMemory::RequestRanges`:** menu window `lockw=167.35ms` of `req=169.3ms` per frame = `prim` 58.0 + `bind` 113.0. Lock waits are 60% of combat long-frame time (5.8 of 9.8 s). Uploads, re-protect and pool ≈ 0 | **H-UP1 confirmed** (CP blocked on the global lock); H-UP2/3/4 rejected for spikes. Overhead check **failed** in idle (user: "slightly more sluggish"). Next: who holds the lock, with cheaper timers. |
 | **103u** | Instrumentation + profiler (`R103u-lockhold`, SDK `9fe5a95`, T-009): lock hold timers (`[port-lock]`, `[port-lock-hold]`), contended-only CP lock timer, simpleperf on/off-CPU captures over the menu stutter and combat | `toohuman_024.log`, `run103u_perf_{menu,combat}.data`: attract → menu (Start ~23:50:50), `0.1b` idle (4,305 d/f), `0.1c` combat | `0.1b` 50.0 ms (gpu 48.3), idle 67 ms frames 9% (overhead still +3.4 ms CP) | **Lock holder found:** `VirtualFileSystem::ResolvePath` holds the global lock while `HostPathDevice::ResolvePath` lists host directories (`getdents64`) for missing files, called from the game's `NtQueryFullAttributesFile`. Menu: 70.7% of 20 s on one game thread; CP blocked in `recursive_mutex::lock` 55% of the same 20 s. Timed library sites never held > 28 ms | **H-UP1a confirmed for the menu (profiler + code)**, majority of combat waits (~2.4 of 3.0 s). Next: fix card for the uncached missing-file lookup. Overhead check failed again (milder). |
 | **103v** | Performance fix (`R103v-vfscache`, SDK `33f5b4e`, T-010): mtime-checked directory-listing cache for VFS misses, cvar `vfs_dir_listing_cache`, `[port-vfs]` counters | `toohuman_026.log` (Arm A, cache on): attract → menu (Start ~00:44:00) → `0.1b` Bridge Idle (4,305 d/f) → `0.1c` Bridge Combat (4,470–4,980 d/f); `toohuman_028.log` (Arm B, cache off): attract → menu (Start ~00:54:00) | `0.1b` 50.0 ms (gpu 48.1) · `0.1c` 66.5 ms (gpu 60.6) | **H-VFS1 confirmed (A/B):** the game looks up `.zzz` files that don't exist in the game root; each miss listed the root (145–166 ms under the global lock). Menu after Start: cache off 31 frames > 100 ms (max 1,233 ms), 20 lock-bound (4.6 s); cache on 1 frame > 100 ms (134 ms), 0 lock-bound | **Fixed (menu stutter, combat lock spikes).** Whole Arm A run: 0 frames with `lockw` > 50 ms (Run 103u: 106). Idle 67 ms frames 9% → 4%. Logo chug gone too (A/B). User: "by far the best performance we've seen yet". Combat stays GPU-bound (~61 ms). Saves still write and load. Next: H-PC1c. |
+| **103w** | Instrumentation removal (`R103w-telemoff`, SDK `276c9fb`, T-011): T-008/T-009 per-call counters compiled out (`PORT_UPLOAD_TELEMETRY` / `PORT_LOCK_TELEMETRY` = 0); `lockw`, `[port-spike]`, `[port-vfs]` kept | `toohuman_029.log`: attract → menu (~22:30:00) → `0.1b` Bridge Idle (4,305 d/f, 22:31:08–22:32:03) → `0.1c` Bridge Combat (4,470–4,920 d/f, 22:32:20–22:33:04) → pause | `0.1b` 50.0 ms (gpu 48.4) · `0.1c` 66.0 ms (gpu 59.2) | **No measurable CP change:** idle CP busy median 28.1 ms (IQR 27.7–28.5) vs 28.2 ms (28.1–28.5) in Run 103v Arm A; `prim`/`bind` 1.9/3.8 vs 2.1/4.0; idle histogram 8/87/4 % vs 10/87/3 %. 0 lock-bound frames | **Hypothesis (≤ 1 ms) holds; measured delta ≈ 0.** The counters were already cheap after T-010. Build kept as the clean baseline for H-PC1c. |
 
 ---
 
@@ -1218,6 +1219,39 @@ Every run strictly adheres to:
   4. **T-008/T-009 overhead still in the build** (~2–3 ms CP in idle). Removing it is its own small card.
   5. **User observation (Arm A):** "by far the best performance we've seen yet", loading was quick, the attract → main menu hitching is gone, and the Silicon Knights logo stutter seems fixed too. No visual problems reported. The device slept once from the lid sensor (aborted `toohuman_025.log`).
   6. **Logo / intro movies (first ~27 s of windows, A/B):** Arm A 5 spikes, 3 > 100 ms (max 283.4 ms), 0 lock-bound, listing `list=#0.03/f 2.29ms/f` then 0. Arm B 50 spikes, 48 > 100 ms (max 868.3 ms), 9 lock-bound, listing `list=#1.19/f 90.26ms/f max=145.5` then 12.45, 2.25, 18.99 ms/f. Many Arm B logo spikes have `lockw=0.0ms draws=2` (for example `[00:53:32.394] … dt=800.5ms draws=2 … lockw=0.0ms`), so the CP wasn't waiting; the guest was late. **Confirmed (A/B):** the logo chug goes away with the cache. **Hypothesis (mechanism):** the guest video/loading thread itself waits on `global_critical_region` behind the listings. Not measured, and not worth measuring now that the chug is gone.
+
+---
+
+### Run 103w: Per-Call Counters Compiled Out (`R103w-telemoff`)
+- **Context:** card T-011 (`tasks/done/T-011-gate-lock-upload-telemetry.md`). Instrumentation removal, behavior and visuals unchanged. SDK `276c9fb`. Baseline: Run 103v Arm A (`toohuman_026.log`, same code plus the counters). Deployed 2026-11-26 22:25 (jniLibs, install copy and APK libs checked with `cmp`). Save md5 matched the 2026-11-23 backup before the run; restored after (md5 matches). Device `toohuman.toml` had no leftover cvars.
+- **Hypothesis tested:** the T-008/T-009 per-call counters cost ≤ 1 ms of CP time per frame after T-010 (Run 103u's ~3 ms was mostly lock contention).
+- **Run:** `toohuman_029.log`. User (device clock): skipped the intro 22:30, attract → menu ~22:30:30, Continue Campaign 22:31 and idled, combat 22:32, paused 22:33. First frame 22:28:53, ~2.7 min after launch (pipeline creation at boot; not compared, no matching baseline).
+- **Smoke check:** `[port-build] build_tag=R103w-telemoff date=Nov 26 2026 time=22:16:58 up_telem=0`; `[port-vfs] … cache=on`; 0 `[port-perf-up]`, 0 `[port-lock]`, 0 `Failed to open` / `VK_ERROR`; `[port-spike]` still prints `lockw=`.
+- **Measurement (verbatim, prefix trimmed):**
+  ```text
+  [22:31:30.217] [port-perf] frames=41 p50=50.1ms p90=50.9ms p99=66.7ms max=66.9ms gpu=48.5ms(span=48.5ms #41) cp_idle=8ms draws=176505(4305/f) … pm4=49.1ms (prim=1.9 tex=3.1 rt=0.7 pipe=0.7 bind=3.8 draw=0.5 res=0.3) def_exec=4.7ms submit=0.1ms pres=7.1ms
+  [22:31:30.241] [port-perf-cp] pm4=49.1ms busy=27.7ms waits=21.4ms[wfn=11.0 wrm_mem=10.3 wrm_reg=0.0] wrm=558/f spun=1/f iters=19649/f | issue=26.7 swap=7.6 pres=7.1 def_exec=4.7 intr=0.1(#3/f) pbe=0.0 rest=4.4 | qlock[sub_wait=0.0 sub_call=0.1 slow#0 max=0.0]
+  [22:32:22.761] [port-perf] frames=32 p50=66.8ms p90=67.5ms p99=67.5ms max=67.8ms gpu=62.9ms(span=62.9ms #32) cp_idle=5ms draws=157371(4917/f) … pm4=63.3ms (prim=2.6 tex=4.1 rt=0.9 pipe=0.8 bind=6.1 draw=0.6 res=0.4) def_exec=6.9ms submit=0.1ms pres=10.3ms
+  ```
+  Aggregates (all 4,305 d/f windows; histogram summed over windows; same script for both logs):
+  | | Run 103v Arm A (`toohuman_026.log`) | Run 103w (`toohuman_029.log`) | Pass? |
+  |---|---|---|---|
+  | Idle windows / frames | 9 / 373 | 25 / 1,025 | — |
+  | Idle p50 / gpu (median windows) | 50.0 / 48.1 | 50.0 / 48.4 | — |
+  | Idle CP busy, median (IQR) | 28.2 (28.1–28.5) | 28.1 (27.7–28.5) | ≤ 28.3 ✓ (delta −0.1, noise) |
+  | Idle `prim` / `bind` | 2.1 / 4.0 | 1.9 / 3.8 | ✓ |
+  | Idle histogram ≤34 / ≤50 / ≤67 | 10% / 87% / 3% | 8% / 87% / 4% | same within sample (43 of 1,025 vs 11 of 373) |
+  | Idle `[port-spike]` frames > 75 ms | — | 0 (7 spikes, max 67.4 ms) | — |
+  | Frames with `lockw` > 50 ms, whole run | 0 | 0 (max 20.2 ms, combat) | ✓ |
+  | Combat p50 / gpu (median windows) | 66.5 / 60.6 (one quoted window) | 66.0 / 59.2 | ✓ GPU-bound |
+  | Combat CP busy, median | — | 35.8 (IQR 34.5–37.1) | — |
+  | Combat frames > 75 ms / > 100 ms | 12 / 0 in 60 s | 11 / 0 in ~45 s | — (different fight) |
+- **Menu:** 4 `[port-spike]` frames from menu load to Continue (22:30:03–22:31:05), 2 over 100 ms before that at the attract → menu switch (`[22:30:01.537] … dt=466.5ms draws=0 … lockw=0.0ms`, 149.5 ms next), and the bridge load (`[22:31:05.473] … dt=166.1ms draws=4697 … cp_cpu=163.1ms … lockw=1.3ms`). None lock-bound. Run 103v Arm A had 1 > 100 ms in the menu after Start; these are transition/load frames.
+- **Verdict:**
+  1. **Hypothesis holds: the per-call counters cost ≤ 1 ms; measured idle CP busy delta ≈ 0 (28.2 → 28.1 ms, within IQR).** They were already cheap once T-010 removed the lock contention. No frame-time change in idle (p50 50.0, GPU 48.4).
+  2. **Clean baseline:** this build (`R103w-telemoff`) is the reference for H-PC1c and later GPU work. Turning the counters back on = rebuild with `-DPORT_UPLOAD_TELEMETRY=1` / `-DPORT_LOCK_TELEMETRY=1`.
+  3. Combat stays GPU-span-limited (gpu 59.2 ms, CP busy 35.8 ms; the H-C1 co-bottleneck in combat still holds).
+  4. **User observation:** no visual problems or new hitches reported.
 
 ---
 
