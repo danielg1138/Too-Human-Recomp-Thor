@@ -4,7 +4,8 @@
 Usage (from the project root):
   python3 scripts/android/thor_log.py pull [NNN] [--expect-tag TAG]   # adb pull (latest by default) + digest
   python3 scripts/android/thor_log.py list                            # logs on the device
-  python3 scripts/android/thor_log.py digest LOG [--min-draws N] [--expect-tag TAG] [--all] [--from T] [--to T]
+  python3 scripts/android/thor_log.py digest LOG [--min-draws N] [--expect-tag TAG] [--all] [--from T] [--to T] [--by-arm]
+  python3 scripts/android/thor_log.py rpseq LOG [--from T] [--to T] [--by-arm]   # T-019 dumps: main-RT GPU, largest pass
   python3 scripts/android/thor_log.py window LOG HH:MM:SS             # every perf line of the nearest window
   python3 scripts/android/thor_log.py grep LOG TAG [--from T] [--to T] [--limit N]
 
@@ -103,7 +104,94 @@ def session_check(windows):
         print("\n== session check (SLOW = consider snapshot + reboot before the benchmark)")
         print("\n".join(out))
 
-def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, t_to=None):
+def med(vals):
+    vals = sorted(v for v in vals if v is not None)
+    return vals[len(vals) // 2] if vals else None
+
+
+def print_by_arm(recs, filt=""):
+    """T-023: per-arm medians over the selected windows, settle windows excluded."""
+    ab = [r for r in recs if r["arm"]]
+    print("\n== by arm ({}; settle=1 windows dropped)".format(filt.lstrip(", ") or "all windows"))
+    if not ab:
+        print("  no [port-perf-ab] lines in the selected windows")
+        return
+    bad = [r for r in ab if not r["ab_ok"]]
+    if bad:
+        print("  !! {} windows with ok=0: the switch did NOT change {} (first {})".format(
+            len(bad), bad[0]["cvar"], bad[0]["t"]))
+    arms = sorted(set(r["arm"] for r in ab))
+    print("  arm  value            #w  settle   p50   p90   gpu  busy    d/f   frames  ok")
+    for a in arms:
+        rs = [r for r in ab if r["arm"] == a]
+        keep = [r for r in rs if not r["settle"]]
+        dpf = med([r["dpf"] for r in keep])
+        print("  {:<4} {:<15} {:>3} {:>7} {} {} {} {} {:>6} {:>8} {:>3}".format(
+            a, rs[0]["val"][:15], len(keep), len(rs) - len(keep),
+            fmt(med([r["p50"] for r in keep])), fmt(med([r["p90"] for r in keep])),
+            fmt(med([r["gpu"] for r in keep])), fmt(med([r["busy"] for r in keep])),
+            int(dpf) if dpf is not None else "-", sum(r["frm"] for r in keep),
+            "yes" if all(r["ab_ok"] for r in rs) else "NO"))
+    dpfs = set(r["dpf"] for r in ab if not r["settle"])
+    if len(dpfs) > 1:
+        print("  note: draws/f varies across windows ({}..{}): check the scene matches per arm".format(
+            min(dpfs), max(dpfs)))
+
+
+RPSEQ_HDR = re.compile(r"\[port-rp-seq\] (.*)$")
+RPSEQ_PASS = re.compile(r"\[port-rp-seq-pass\] i=(\d+) (\S*rt\[0x[0-9A-Fa-f]+|swap)\S* .*?gpu=([-\d.]+)ms d=(\d+)")
+TIME_RE = re.compile(r"^\[\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d\.\d{3})\]")
+
+
+def cmd_rpseq(path, t_from=None, t_to=None, by_arm=False, min_main=1):
+    """T-019/T-023: one row per [port-rp-seq] dump with main-RT passes; per-arm medians."""
+    dumps = []
+    cur = None
+    with open(path, "r", errors="replace") as f:
+        for raw in f:
+            if "[port-rp-seq" not in raw:
+                continue
+            tm = TIME_RE.match(raw)
+            t = tm.group(1) if tm else "?"
+            h = RPSEQ_HDR.search(raw)
+            if h:
+                b = h.group(1)
+                arm = re.search(r"ab=(\S+) ab_settle=(\d)", b)
+                cur = {"t": t, "main": int(kv(b, "main") or 0), "main_gpu": kv(b, "main_gpu", "ms"),
+                       "draws": int(kv(b, "draws") or 0),
+                       "arm": arm.group(1) if arm and arm.group(1) != "-" else None,
+                       "settle": bool(arm and arm.group(2) == "1"), "big": None}
+                dumps.append(cur)
+                continue
+            p = RPSEQ_PASS.search(raw)
+            if p and cur is not None and p.group(2) == "rt[0x0C84000":
+                ms, d = float(p.group(3)), int(p.group(4))
+                if ms >= 0 and (cur["big"] is None or ms > cur["big"][1]):
+                    cur["big"] = (int(p.group(1)), ms, d)
+    sel = [x for x in dumps if x["main"] >= min_main and
+           not (t_from and secs(x["t"]) < secs(t_from)) and not (t_to and secs(x["t"]) > secs(t_to))]
+    print("== rp-seq dumps with main-RT passes: {} (of {} total)".format(len(sel), len(dumps)))
+    print("  time          arm  settle  draws  main  main_gpu  largest(i, ms, draws)")
+    for x in sel:
+        big = "i={} {:.2f} ms d={}".format(*x["big"]) if x["big"] else "-"
+        print("  {}  {:<4} {:>6} {:>6} {:>5} {:>9}  {}".format(
+            x["t"], x["arm"] or "-", int(x["settle"]), x["draws"], x["main"], fmt(x["main_gpu"], 7, 2), big))
+    if by_arm:
+        print("\n== rp-seq by arm (settle dumps dropped)")
+        armed = [x for x in sel if x["arm"]]
+        if not armed:
+            print("  no ab= fields in [port-rp-seq] (build before T-023, or the switch is off)")
+            return
+        print("  arm   #dumps  main_gpu  largest_ms  largest_draws")
+        for a in sorted(set(x["arm"] for x in armed)):
+            xs = [x for x in armed if x["arm"] == a and not x["settle"]]
+            print("  {:<5} {:>6} {:>9} {:>11} {:>14}".format(
+                a, len(xs), fmt(med([x["main_gpu"] for x in xs]), 7, 2),
+                fmt(med([x["big"][1] for x in xs if x["big"]]), 7, 2),
+                med([x["big"][2] for x in xs if x["big"]]) or "-"))
+
+
+def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, t_to=None, by_arm=False):
     rows = list(parse(path))
     summary = write_summary(path, rows)
     size = os.path.getsize(path)
@@ -162,7 +250,8 @@ def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, 
         elif cur is not None and tag in ("port-perf-cp", "port-perf-present", "port-perf-sys",
                                          "port-perf-hist", "port-perf-cpcpu", "port-perf-place",
                                          "port-perf-gpuclk", "port-perf-xfer", "port-perf-xfer-gpu",
-                                         "port-perf-xfer-pairs", "port-perf-xfer-guest"):
+                                         "port-perf-xfer-pairs", "port-perf-xfer-guest",
+                                         "port-perf-ab"):
             cur.setdefault(tag, b)
     first_prime = next((w["prime"] for w in windows if w["prime"]), prime_cpus)
     for w in windows:
@@ -190,7 +279,12 @@ def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, 
             lo, hi = w["prime"]
             cp7 = 100.0 * sum(hist[lo:hi + 1]) / int(cc.group(1))
         gm = re.search(r"mhz=(\d+)/", w.get("port-perf-gpuclk", ""))
+        ab = re.search(r"arm=(\S+) idx=\d+ cvar=(\S+) val=(\S+) win=\d+ settle=(\d) ok=(\d)",
+                       w.get("port-perf-ab", ""))  # T-023
         recs.append({
+            "arm": ab.group(1) if ab else None, "val": ab.group(3) if ab else None,
+            "cvar": ab.group(2) if ab else None,
+            "settle": ab.group(4) == "1" if ab else False, "ab_ok": ab.group(5) == "1" if ab else True,
             "t": w["t"], "frm": int(kv(p, "frames") or 0), "dpf": dpf,
             "p50": kv(p, "p50", "ms"), "p90": kv(p, "p90", "ms"), "max": kv(p, "max", "ms"),
             "gpu": kv(p, "gpu", "ms"), "pm4": kv(p, "pm4", "ms"), "busy": kv(cp, "busy", "ms"),
@@ -229,10 +323,6 @@ def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, 
             else:
                 segs.append([r])
 
-        def med(vals):
-            vals = sorted(v for v in vals if v is not None)
-            return vals[len(vals) // 2] if vals else None
-
         print("\n== segments ({} windows -> {} segments{}; medians, max=max, temp=max)".format(
             len(recs), len(segs), filt))
         print("  from         to           #w   " + hdr)
@@ -244,6 +334,8 @@ def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, 
             for k in ("p50", "p90", "gpu", "pm4", "busy", "wait", "pres", "low", "cp7", "gmhz"):
                 agg[k] = med([r[k] for r in s])
             print("  {} {} {:>3}  {}".format(s[0]["t"], s[-1]["t"], len(s), row(agg)))
+    if by_arm:
+        print_by_arm(recs, filt)
     print("\nNext: window LOG HH:MM:SS for full lines of one window; grep LOG TAG --from/--to;"
           " digest --all for every window.")
 
@@ -324,6 +416,12 @@ def main():
     d.add_argument("--all", action="store_true", help="one row per window instead of segments")
     d.add_argument("--from", dest="t_from")
     d.add_argument("--to", dest="t_to")
+    d.add_argument("--by-arm", action="store_true", help="T-023: per-arm medians ([port-perf-ab])")
+    r = sub.add_parser("rpseq")
+    r.add_argument("log")
+    r.add_argument("--from", dest="t_from")
+    r.add_argument("--to", dest="t_to")
+    r.add_argument("--by-arm", action="store_true")
     w = sub.add_parser("window")
     w.add_argument("log")
     w.add_argument("at")
@@ -340,7 +438,10 @@ def main():
         elif a.cmd == "list":
             cmd_list()
         elif a.cmd == "digest":
-            cmd_digest(os.path.abspath(a.log), a.min_draws, a.expect_tag, a.all, a.t_from, a.t_to)
+            cmd_digest(os.path.abspath(a.log), a.min_draws, a.expect_tag, a.all, a.t_from, a.t_to,
+                       a.by_arm)
+        elif a.cmd == "rpseq":
+            cmd_rpseq(a.log, a.t_from, a.t_to, a.by_arm)
         elif a.cmd == "window":
             cmd_window(a.log, a.at)
         elif a.cmd == "grep":

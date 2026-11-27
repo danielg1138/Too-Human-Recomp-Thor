@@ -42,7 +42,8 @@ python3 scripts/android/thor_log.py digest port/out/thor-logs/toohuman_065.log -
 ```
 Success = no `error:` lines; deploy per `.clinerules/20-build-deploy.md`.
 
-## Act report
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+## Act report (Claude Code, 2026-11-27)
+- Files changed: SDK `src/graphics/command_processor.cpp` (cvars, file-static `PortAbState`, `PortAbWindow()` after `[port-perf]`, `PortAbArmLabel()` / `PortAbSettle()`, build tag `R103aj-ab`), `src/graphics/vulkan/command_processor.cpp` (`ab=` / `ab_settle=` appended to the `[port-rp-seq]` header). Project: `scripts/android/thor_log.py` (`digest --by-arm`, new `rpseq [--by-arm]`), `scripts/android/thor_bench.sh` (`--ab`, `--ab-period`, default idle from the cycle length).
+- Deviations from the card: (1) startup-only detection uses the registry lifecycle (`GetFlagInfo`), because `SetFlagByName` returns true for `kRequiresRestart` cvars and `vulkan_pipeline_cache_file` is declared hot-reload; the negative check used `vulkan_pipeline_creation_threads` (`kRequiresRestart`) instead. `ok=0` lines carry `why=startup_only|unknown|rejected`. (2) New `[port-perf-ab-cfg]` line once at start. (3) The first window (before the switch starts) has no `[port-perf-ab]` line; arm A is applied at its end.
+- Commands: Android SDK build (no errors), deploy + APK `cmp` ok, `digest toohuman_065.log --by-arm` prints "no [port-perf-ab] lines", Run 103aj (`toohuman_068`, `toohuman_069`): see RUN_LOG.
+- Review: no header changes, no generated code, state file-static; the default (`ab_cvar` empty) only adds one `GetFlagInfo`-free early return per window.

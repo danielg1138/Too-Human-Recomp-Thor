@@ -7,7 +7,11 @@
 #   --tag BUILD_TAG     expected [port-build] tag (checked; abort on mismatch)
 #   --toml "k = v"      append a line to the device toohuman.toml for this run (restored after)
 #   --attract S         seconds on the attract screen (default 60)
-#   --idle S            seconds of bridge idle after the first 4,305 d/f window (default 100)
+#   --idle S            seconds of bridge idle after the first 4,305 d/f window (default 100;
+#                       with --ab: enough for 4 full cycles, arms x period x 2 s x 4 + 10)
+#   --ab "cvar=v1,v2[,v3]"  T-023 in-launch A/B: cycle cvar through the values every --ab-period
+#                       windows (via ab_cvar/ab_values/ab_period_windows in the toml; restored after)
+#   --ab-period N       stats windows per arm (default 5)
 #   --cool              wait until cpu-1-9 <= 41 C and gpuss-0 <= 40 C before launch (20 min cap)
 #   --no-session-abort  continue even if the session check says SLOW
 #   --no-launch         don't launch: wait (10 min cap) for the game to be started by someone else
@@ -20,13 +24,15 @@ set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 LABEL="${1:?usage: thor_bench.sh LABEL [options]}"; shift
-TAG=""; TOML_EXTRA=""; ATTRACT=60; IDLE=100; COOL=0; SESSION_ABORT=1; NO_LAUNCH=0; NO_LAUNCH_ATTACH=0
+TAG=""; TOML_EXTRA=""; ATTRACT=60; IDLE=""; AB=""; AB_PERIOD=5; COOL=0; SESSION_ABORT=1; NO_LAUNCH=0; NO_LAUNCH_ATTACH=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --tag) TAG="$2"; shift 2 ;;
     --toml) TOML_EXTRA="$2"; shift 2 ;;
     --attract) ATTRACT="$2"; shift 2 ;;
     --idle) IDLE="$2"; shift 2 ;;
+    --ab) AB="$2"; shift 2 ;;
+    --ab-period) AB_PERIOD="$2"; shift 2 ;;
     --cool) COOL=1; shift ;;
     --no-session-abort) SESSION_ABORT=0; shift ;;
     --no-launch) NO_LAUNCH=1; shift ;;
@@ -34,6 +40,17 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option $1"; exit 64 ;;
   esac
 done
+
+if [ -n "$AB" ]; then  # T-023
+  AB_CVAR="${AB%%=*}"; AB_VALUES="${AB#*=}"
+  [ -n "$AB_CVAR" ] && [ "$AB_CVAR" != "$AB" ] && [ -n "$AB_VALUES" ] || { echo "--ab wants cvar=v1,v2"; exit 64; }
+  AB_ARMS=$(echo "$AB_VALUES" | tr ',' '\n' | grep -c .)
+  AB_TOML=$(printf 'ab_cvar = "%s"\nab_values = "%s"\nab_period_windows = %s' "$AB_CVAR" "$AB_VALUES" "$AB_PERIOD")
+  TOML_EXTRA="${TOML_EXTRA:+$TOML_EXTRA
+}$AB_TOML"
+  [ -n "$IDLE" ] || IDLE=$(( AB_ARMS * AB_PERIOD * 2 * 4 + 10 ))
+fi
+[ -n "$IDLE" ] || IDLE=100
 
 PKG=com.toohuman.recomp
 SAVE_BACKUP=docs/history/save_backups/2026-11-23_thor_pre_run103v/B13EBABEBABEBABE
@@ -170,7 +187,8 @@ cat > "${LOCAL%.log}.bench.txt" <<EOF
 label=$LABEL
 log=$LOGNAME
 tag=${TAG:-unchecked}
-toml_extra=${TOML_EXTRA:-none}
+toml_extra=$(echo "${TOML_EXTRA:-none}" | tr '\n' ';')
+ab=${AB:-none} period=${AB:+$AB_PERIOD}
 start_temps=$START_TEMPS
 launch=$T_LAUNCH
 compiled=$T_COMPILED
@@ -183,4 +201,7 @@ log "phases: ${LOCAL%.log}.bench.txt"
 python3 scripts/android/thor_log.py digest "$LOCAL" | sed -n '/== session check/,/^$/p'
 python3 scripts/android/thor_log.py digest "$LOCAL" --all --from "$T_IDLE" --to "$T_END" | sed -n '/== windows/,$p' | head -3
 python3 scripts/android/thor_log.py digest "$LOCAL" --from "$T_IDLE" --to "$T_END" | sed -n '/== segments/,/^$/p'
+if [ -n "$AB" ]; then
+  python3 scripts/android/thor_log.py digest "$LOCAL" --from "$T_IDLE" --to "$T_END" --by-arm | sed -n '/== by arm/,/^$/p'
+fi
 rm -rf "$TMP"
