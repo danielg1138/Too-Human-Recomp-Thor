@@ -1,0 +1,5 @@
+# Adreno driver render stages only (no traced_probes: it crash-loops on the Thor's kernel, Run 103ad).
+# Needs `adb shell setprop debug.graphics.gpu.profiler.perfetto 1` before the game starts.
+buffers { size_kb: 131072 fill_policy: DISCARD }
+data_sources { config { name: "gpu.renderstages" } }
+duration_ms: 10000

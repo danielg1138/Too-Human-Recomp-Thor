@@ -41,3 +41,8 @@ RUN_LOG Run 103ad: a table per capture (pass, GPU time, draws, load/store, binni
 
 ## Act report
 - Files changed: `scripts/android/thor_bench.sh` (new `--no-launch` mode: wait for an external launch, hold idle until exit or `--idle` s). `bash -n` ok; not yet run on the device.
+- Run 2026-11-27 (Run 103ad): AGI System Profile failed 5× (`traced_probes` crash-loop on the Thor's kernel; see RUN_LOG). Workaround: driver render stages via `setprop debug.graphics.gpu.profiler.perfetto 1` + our own `perfetto` config (`scripts/android/perfetto/`), queried with `gapit perfetto -mode interactive`. Sanity expectations met: `[port-build] build_tag=R103ac2-pcache`, `[port-pso-cache] load=… ok`, ~26.7 main-RT passes/frame in the trace vs 26 in `[port-perf-gpu-passes]`, 190 frames in 10 s.
+- Not done: AGI Frame Profiler capture (single frame, API stream); combat capture.
+
+## Review
+Measurement card; deliverable (per-pass table, what splits the main RT, ranked levers) is in RUN_LOG Run 103ad. Main finding: one Direct-mode main-RT pass ≈ 16 ms in every frame (H-DM1).
