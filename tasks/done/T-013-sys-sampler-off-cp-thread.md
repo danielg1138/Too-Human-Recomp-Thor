@@ -1,7 +1,7 @@
 # T-013: Run the system sampler off the CP thread (H-PC1d A/B)
 
 **Run:** Run 103y (same-build A/B)   **Type:** instrumentation change (game behavior and visuals unchanged)
-**Written by:** Claude Code, 2026-11-26   **Build tag:** `R103y-sysasync`   **Status:** awaiting user OK
+**Written by:** Claude Code, 2026-11-26   **Build tag:** `R103y-sysasync`   **Status:** approved by user 2026-11-26, implemented
 
 ## Goal
 Run 103x found that 44 of 69 idle 4-vblank (67 ms) frames end within one frame of a telemetry window print, where chance would give ~2. The 2 s window block runs inside `XE_SWAP` on the CP thread and takes ~21 ms (median, 19–27 ms). About 20 ms of that is `LogSystemSampler` (`[port-perf-sys]`), which reads every `/sys/class/thermal` zone, three CPU frequency files and every `/proc/self/task/*/stat`. Idle has only ~1.5 ms of slack before the CP misses the 3rd vblank.
@@ -73,6 +73,9 @@ Success = no `error:` lines and both counts ≥ 1. Then deploy per `.clinerules/
 **Verdict rules:** if Arm A meets the first three rows and Arm B reproduces Run 103x, **H-PC1d is confirmed** (same-build A/B), and Arm A becomes the default. If the share doesn't move, H-PC1d is rejected and the correlation came from something else in the window block (then time the other window parts).
 
 ## Act report (filled in after the edit)
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+- Files changed (SDK): `src/graphics/command_processor.cpp` only: cvar `perf_sys_sampler_async` (default true); includes `<condition_variable>`, `<thread>`, `<pthread.h>` (Linux/Android); `PortSysSamplerKick` + detached worker `PortSysSampler` in the anonymous namespace after `LogSystemSampler`; call site swapped; `[port-perf-win]` timer from the start of the 2 s block to just before `swap_count = 0`; build tag `R103y-sysasync`.
+- Commands: Android build clean (no `error:`). `grep -c R103y-sysasync` = 1, `grep -c "port-perf-win\]"` = 1. jniLibs, install copy and APK libs match (`cmp`). Device `toohuman.toml` backed up to `docs/history/toml_backups/2026-11-26_pre_run103y_toohuman.toml` (flat `key = value` format, so Arm B appends `perf_sys_sampler_async = false`).
+- Unexpected: none.
+
+## Review (Claude Code, 2026-11-26)
+Matches the card. The sampler body and the `[port-perf-sys]` format are unchanged; the worker is the only caller when async (one request in flight, extra requests counted as skipped). No `include/` or generated-code changes. Run 103y pending.
