@@ -46,3 +46,6 @@ Constraints: no `include/` changes, no generated code; state is file-static; def
 
 ## Review (Claude Code, 2026-11-27)
 Matches the card. Default (`vulkan_xfer_pass_reuse = true`) keeps the same control flow as Run 103aa, plus counters on the CP thread. With the cvar off, only the case "open pass is xfer-tagged and the guest framebuffer matches" changes: the code ends that pass and begins the guest pass through the normal path. No `include/` or generated-code changes. Run 103ab pending.
+
+## Fix after Run 103ab Arm A (2026-11-27, SDK `3d1215e`)
+Arm A (`toohuman_036.log`, build `R103ab-xferguest`) printed `[port-perf-xfer-guest] reuse=0.0/f draws=0.0/f` in idle: the check was blind. `RenderTargetCache::Update` stores the guest key into `g_port_perf_current_rt_key` (~1870) before the guest's `SubmitBarriersAndEnterRenderTargetCacheRenderPass`, so "is the current key an xfer tag" was always false (and the cvar could never take effect). Fix: a file-static `s_port_open_xfer_tag`, set when the transfer overload begins a pass and cleared when the guest overload begins one; the reuse check and the guest-draw counter use it. Build tag `R103ab2-xferguest`. Arm A's `xd=` counts were valid: `0x06842E0` `xd=3.0` vs 958 draws/f in its passes.
