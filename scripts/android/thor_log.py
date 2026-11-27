@@ -161,7 +161,8 @@ def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, 
             windows.append(cur)
         elif cur is not None and tag in ("port-perf-cp", "port-perf-present", "port-perf-sys",
                                          "port-perf-hist", "port-perf-cpcpu", "port-perf-place",
-                                         "port-perf-gpuclk"):
+                                         "port-perf-gpuclk", "port-perf-xfer", "port-perf-xfer-gpu",
+                                         "port-perf-xfer-pairs"):
             cur.setdefault(tag, b)
     first_prime = next((w["prime"] for w in windows if w["prime"]), prime_cpus)
     for w in windows:

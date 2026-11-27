@@ -1,7 +1,7 @@
 # T-015: `xfer` breakdown by destination, source and mode (plan item 103(d))
 
 **Run:** Run 103aa (one plain run)   **Type:** instrumentation (game behavior and visuals unchanged)
-**Written by:** Claude Code, 2026-11-27   **Build tag:** `R103aa-xfer`   **Status:** draft, waiting for the user's OK
+**Written by:** Claude Code, 2026-11-27   **Build tag:** `R103aa-xfer`   **Status:** approved by user 2026-11-27, implemented (SDK `6591261`)
 
 ## Goal
 `xfer` (render-target ownership transfers) costs **~7 ms of GPU time per frame in every scene** (idle 7.43 ms, 23 passes / 983 draws per frame; even the 323-draw title screen 6.6 ms). It's the second-largest GPU item after the main 2x RT `0x0C84000` (~28 ms), and idle is GPU-bound (kgsl busy 99% at 680 MHz, Run 103z-2). 30 FPS needs GPU ≤ 30 ms (−18 ms in idle). Today all transfer passes share one timing key (`0xFFFFFFFE`), so we can't tell which transfers cost what.
@@ -87,6 +87,11 @@ Success = no `error:` lines, tag count 1, format count ≥ 3. Then deploy per `.
 **What decides Run 105 (not a verdict on a hypothesis; this is a breakdown):** for the destinations that make up ≥ 80% of the time: (a) pairs that repeat every frame with the same tiles (`N.0/f` with constant tiles) → candidates for skipping or caching; (b) resolve-clear passes (`clr=`) → candidates for a cheaper clear path; (c) depth ↔ color or host-depth modes → format-conversion cost; (d) many small passes → candidates for merging into one pass (the code's own TODO at ~5096). Pick the largest and write the Run 105 card.
 
 ## Act report (filled in after the edit)
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+- Files changed (SDK): `src/graphics/command_processor.cpp` (global `g_port_perf_xfer_tag`, `PortXferLogWindow` declaration and call after `PortPerfLogGpuPasses`, build tag `R103aa-xfer`); `src/graphics/vulkan/command_processor.cpp` (`PortIsXferTag` / `PortRtKeyText`; the transfer overload of `SubmitBarriersAndEnterRenderTargetCacheRenderPass` takes the tag with `exchange(0xFFFFFFFE)`; harvest and `LogAndResetWindow` merge xfer tags into the unchanged `xfer:` entry and print `[port-perf-xfer-gpu]`); `src/graphics/vulkan/render_target_cache.cpp` (file-static summary, `PortXferNotePair` / `PortXferNoteCopyPass` / `PortXferNoteClear` / `PortXferLogWindow`; tag + notes right before the transfer pass and the resolve-clear pass).
+- Project: `scripts/android/thor_log.py` attaches the three new tags per window.
+- Commands: Android build clean (no `error:`). `grep -c R103aa-xfer` = 1; format count = 3. jniLibs, install copy and APK libs match (`cmp`); APK installed.
+- Deviation from the card: resolve-clear entries report the cleared area in guest pixels (`px=`, from the clear rectangle), not tiles.
+- Unexpected: none.
+
+## Review (Claude Code, 2026-11-27)
+Matches the card. No `include/` or generated-code changes; new state is file-static or one namespace-scope atomic in a `.cpp`. No change to which transfers run, their order, barriers or passes: only a tag store and counters before the two pass entries. `[port-perf-gpu-passes]` keeps its format because all xfer tags merge into one `xfer:` entry (the smoke check compares it with `[port-perf-xfer-gpu] total`). Run 103aa pending.

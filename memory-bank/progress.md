@@ -53,3 +53,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-014 | Core placement + GPU clock telemetry (`[port-perf-topo]`, `[port-perf-cpcpu]`, `[port-perf-place]`, `[port-perf-gpuclk]`, cvar `perf_sys_place_hz`), `thor_log.py` `cp7%`/`gmhz`, tag `R103z-place` | SDK `f19435b` |
 | Run 103z | Deployed + benchmark (`toohuman_033.log`), H-SD1 partly supported: CP 86% on prime, placement explains ≲ 1 ms; guest threads on mid cores; GPU 680 MHz / busy 99% | `run-103z` (both repos) |
 | Run 103z-2 | Same build after a reboot (`toohuman_034.log`): fast session (CP busy 27.4, 67 ms frames 1.1%); drift confirmed as device state; guest threads 0 → 17–20% on prime; `thor_snapshot.sh` added | `run-103z2` (both repos) |
+| T-015 | `xfer` breakdown: per-destination GPU tag (`[port-perf-xfer-gpu]`), per-destination/mode summary (`[port-perf-xfer]`), source→destination pairs (`[port-perf-xfer-pairs]`), tag `R103aa-xfer` | SDK `6591261` |
