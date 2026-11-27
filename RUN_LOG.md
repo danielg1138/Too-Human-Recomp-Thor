@@ -1457,7 +1457,7 @@ Every run strictly adheres to:
   1. **H-XF1 confirmed (same-build A/B + counter):** in the default path, 955 guest draws per frame (the depth-only pass into the main depth buffer) run inside the transfer pass into `0x06842E0` and are timed as `xfer`. With reuse off, they move to their own pass (`rt[0x06842E0]` 2.68 ms, 955 d/f) and `xfer` drops to 4.91 ms.
   2. **The real transfer cost is 4.9 ms per frame in idle** (Run 103aa estimate 4.3 ms; the difference is the 0.6 ms copy into `0x06842E0` itself). The "fixed ~7 ms `xfer`" from Run 102 on was ~2.7 ms of guest depth pass plus ~4.9 ms of real transfers. `xfer`'s growth with scene size (Run 103aa) was the guest pass.
   3. **Reusing the transfer pass is worth ~0.4 ms of GPU time** (gpu 48.0 vs 48.4, +4 passes/f in Arm B): on the tiler, a separate pass stores and reloads the depth buffer. **The default (`vulkan_xfer_pass_reuse = true`) stays.** The cvar stays as an A/B switch for attribution.
-  4. **Visuals (user):** not reported for Arm B yet.
+  4. **Visuals (user):** Arm B looked the same as normal (user, 2026-11-27), as expected: the split only changes pass boundaries, not what is drawn.
   5. **Run 105 target, re-sized:** the real transfers (4.9 ms) are the per-frame depth ping-pong on EDRAM base 736 (2x ↔ 4x depth, color ↔ 4x depth) plus the base-0 / pitch-26 chain (Run 103aa table). The largest single item is the 4x depth `0x07042E0` (1.29 ms, 8 invocations, host-depth modes).
 
 ---
