@@ -53,6 +53,10 @@ Success = no `error:` lines. Then deploy per `.clinerules/20-build-deploy.md` an
 RUN_LOG Run 103af: the ordered pass table of one idle frame (index, GPU ms, draws, state, scissor union, begin/end site), aligned with the Run 103ad trace's Direct/binned pattern. Verdict on H-DM1 (what the ~16 ms pass is) and H-RA1 (used rows vs 2048), and the probe(s) they point to (probes need the user's OK).
 
 ## Act report
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+- Files changed: `sdk/rexglue-sdk/src/graphics/vulkan/command_processor.cpp` (cvar `perf_rp_seq_period_s`, file-static `PortRpRec` records pushed at the 5 render-pass begin sites, end site at the 4 end sites, draw content after the draw call, `Slot::rp_recs`/`rp_n`/`overflow` and `SubRange::rec_idx` in the file-local `GpuTimestampManager`, `LogRpSeq`); `src/graphics/command_processor.cpp` build tag `R103af-rpseq`. No header changes.
+- Build: `cmake --build sdk/rexglue-sdk/out/build/android-arm64 --target rexruntime rexgpu-xenos -j8`, no errors. Deployed, `cmp` ok (jniLibs and APK), `adb install` Success.
+- Runs: `toohuman_056` (render-stage property left on by gapit), `toohuman_057` (property off). Sanity expectations met except `sub_overflow=1` in 3D (last 3–4 passes untimed; known 128-slot limit, not the main RT).
+- Unexpected: scissor rects aren't clamped to the render area (`sc=[0,0,640,8192]` on 640×1024 passes); harmless for the union. `thor_bench.sh` now warns when the render-stage property or AGI layers are left on.
+
+## Review
+Diff reviewed against the card: CP-thread file-static state only, no generated code, no header layout change, no change to pass structure or drawing (same-build GPU 47.6 ms = baseline 47.8). Result in RUN_LOG Run 103af.

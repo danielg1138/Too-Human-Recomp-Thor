@@ -70,6 +70,11 @@ PHYS=$(adb shell dumpsys display | tr -d '\r' | grep -m1 'DisplayDeviceInfo{"Bui
 shot() { adb exec-out screencap -p -d "$PHYS" > "$SHOTS/$1.png" 2>/dev/null; }
 
 log "snapshot: $(bash scripts/android/thor_snapshot.sh "bench_$LABEL")"
+# AGI/gapit leave the driver render-stage producer and the capture layer enabled (Run 103af: +4.6 ms GPU).
+RSTAGE=$(adb shell getprop debug.graphics.gpu.profiler.perfetto | tr -d '\r')
+LAYERS=$(adb shell settings get global gpu_debug_layers | tr -d '\r')
+[ "$RSTAGE" = 1 ] && log "WARNING: debug.graphics.gpu.profiler.perfetto=1 (render stages on; +GPU time). Set it to 0 unless tracing."
+[ "$LAYERS" != null ] && [ -n "$LAYERS" ] && log "WARNING: gpu_debug_layers=$LAYERS (AGI layer injection is on)"
 save_ok || { log "device save differs from backup: restoring first"; restore_save; }
 
 if [ -n "$TOML_EXTRA" ]; then

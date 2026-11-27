@@ -59,3 +59,5 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | Run 103ab | Same-build A/B (`toohuman_037` reuse, `toohuman_038` no reuse): H-XF1 confirmed, real `xfer` 4.9 ms, reuse saves 0.4 ms (stays default) | `run-103ab` (both repos) |
 | T-017 | Persisted `VkPipelineCache` + `[port-pso-startup]` / `[port-pso-cache]`, cvar `vulkan_pipeline_cache_file`; `VK_INCOMPLETE` retry fix, tag `R103ac2-pcache` | SDK `574bcdc`, `995b324` |
 | Run 103ac | Automated (`thor_bench.sh`), cold / warm / off: startup batch 112 / 1.1 / 158 s, launch → first frame 2:02 / 0:16 / 2:48; idle unchanged | `run-103ac` (both repos) |
+| T-018 | AGI capture attempt → driver render-stage trace via own Perfetto config (`scripts/android/perfetto/`) | `run-103ad` |
+| T-019 | Ordered render-pass sequence dump (`[port-rp-seq]`, `[port-rp-seq-pass]`, cvar `perf_rp_seq_period_s`), tag `R103af-rpseq` | SDK `a7a486b`, `run-103af` |
