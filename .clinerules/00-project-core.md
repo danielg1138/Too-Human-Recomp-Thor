@@ -19,7 +19,7 @@ Goal right now: stable 30 FPS on the Thor (see `memory-bank/activeContext.md`).
 2. Never add/remove member variables or virtual functions in SDK headers under `sdk/rexglue-sdk/include/`. Put new state in `static` or `thread_local` variables inside `.cpp` files.
 3. Never run plain `ninja` / `cmake --build` in `port/out/build/*`. It may re-run codegen and rebuild all 479 files. Use the commands in `20-build-deploy.md`.
 4. Never delete or "fix" the symlink at `~/.gemini/antigravity/brain/0f3ee659-…/scratch/rexglue-sdk`. Existing build trees use that absolute path.
-5. One change per run. Performance changes (visually identical output) and visual/shader changes are never in the same run.
+5. One **behavior** change per run (or per in-launch A/B arm). Instrumentation that doesn't change behavior can be batched. Performance changes (visually identical output) and visual/shader changes are never in the same run. Labeled `probe` builds (speed-of-light tests, allowed to look wrong, never shipped) are the one exception; see `docs/PROCESS_V3.md`.
 
 ## Evidence rules
 - Code reading gives a **Hypothesis**, never a "root cause". Write: *"Hypothesis: X. Measurement: Y."*

@@ -1,5 +1,7 @@
 # Plan v2: Stable 30 FPS, High Responsiveness, Cool Thermals on the Ayn Thor Max
 
+> **How we run experiments changed on 2026-11-27:** see [PROCESS_V3.md](PROCESS_V3.md) (automated benchmark, in-launch A/B, GPU profiler, speed-of-light probes). This plan still says what to work on.
+
 Written 2026-11-07 after re-auditing Runs 096–101 on the Thor. It replaces the "Phase 3: EDRAM resolve optimization" step in [DIAGNOSTIC_AND_STABILIZATION_PLAN.md](file:///Users/dangualtieri/Documents/Code%20Projects/too-human/docs/history/antigravity-artifacts/DIAGNOSTIC_AND_STABILIZATION_PLAN.md). That step was based on a hypothesis that hasn't been measured.
 
 ---

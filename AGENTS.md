@@ -12,6 +12,7 @@ These rules govern all development, debugging, optimization, and testing in this
 - Compare performance numbers **only on matching scenes** (e.g., the opening cutscene where `draws/f ≈ 2200–2500`, or the same saved gameplay checkpoint) using `[port-perf]` frame-time breakdowns (`cp_busy`, `cp_idle`, `const_ms`, `tex_ms`, `rt_ms`, `vtx_ms`, `other_ms`).
 
 ## Rule 3: Never Bundle Speculative Visual/Shader Edits with Performance Changes
+- **Exception (Process v3, 2026-11-27):** labeled `probe` builds may break visuals to measure a lever's ceiling. They are never shipped, never combined with a real change, and say `probe` in the build tag and RUN_LOG. See `docs/PROCESS_V3.md`.
 - Keep **performance optimizations** (which must be visually invariant) strictly separate from **visual/shader experiments** (which alter rendering or SPIR-V generation).
 - Never modify Xenos shader translation or pipeline state without first inspecting the actual draw call state (`[port-draw-dump]`) of the affected geometry pass.
 
@@ -31,6 +32,7 @@ Before launching `toohuman` for a test run, verify every item on this checklist:
 5. **Android (primary target):** follow the Android section of `.clinerules/20-build-deploy.md`. Rebuild the `.so` files, `cmp` them against `port/android/app/src/main/jniLibs/arm64-v8a/`, install the APK, and confirm the new `[port-build]` line in the new log.
 
 ## Rule 5: Automated Smoke Check Before Asking the User to Playtest
+- Routine non-combat runs are automated (`docs/PROCESS_V3.md` §3.1); the user playtests at checkpoints. The smoke check includes the `thor_log.py` session check and one sanity expectation per new counter.
 - Within the first 5–20 seconds of launching `toohuman`, inspect the new `port/out/build/mac-arm64-release/logs/toohuman_NNN.log` to verify:
   1. No sandbox path errors (`Failed to open ...` on `~/.local/share/toohuman`) occurred.
   2. Any new log markers or telemetry formats are actively printing (confirming the new binary is loaded).
