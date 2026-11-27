@@ -10,13 +10,16 @@
 #   --idle S            seconds of bridge idle after the first 4,305 d/f window (default 100)
 #   --cool              wait until cpu-1-9 <= 41 C and gpuss-0 <= 40 C before launch (20 min cap)
 #   --no-session-abort  continue even if the session check says SLOW
+#   --no-launch         don't launch: wait (10 min cap) for the game to be started by someone else
+#                       (AGI, so its capture layer is loaded), drive the same route, and hold bridge
+#                       idle until the process exits or --idle S elapses; then pull and restore.
 # Writes port/out/thor-logs/<log>.bench.txt (phase times) and screenshots under port/out/thor-logs/shots/.
 # Input: raw evdev events on the real controller (adb `input` keyevents don't reach SDL's controller).
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 LABEL="${1:?usage: thor_bench.sh LABEL [options]}"; shift
-TAG=""; TOML_EXTRA=""; ATTRACT=60; IDLE=100; COOL=0; SESSION_ABORT=1
+TAG=""; TOML_EXTRA=""; ATTRACT=60; IDLE=100; COOL=0; SESSION_ABORT=1; NO_LAUNCH=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --tag) TAG="$2"; shift 2 ;;
@@ -25,6 +28,7 @@ while [ $# -gt 0 ]; do
     --idle) IDLE="$2"; shift 2 ;;
     --cool) COOL=1; shift ;;
     --no-session-abort) SESSION_ABORT=0; shift ;;
+    --no-launch) NO_LAUNCH=1; shift ;;
     *) echo "unknown option $1"; exit 64 ;;
   esac
 done
@@ -84,13 +88,23 @@ if [ "$COOL" = 1 ]; then
 fi
 START_TEMPS=$(temps)
 
-last_before=$(adb shell "ls $DEV_USER/logs/" | tr -d '\r' | grep -E '^toohuman_[0-9]+\.log$' | sort | tail -1)
-adb shell am force-stop $PKG
-adb shell "am start -n $PKG/org.libsdl.app.SDLActivity" >/dev/null
-T_LAUNCH=$(dev_time); log "launched at $T_LAUNCH ($START_TEMPS)"
+latest_log() { adb shell "ls $DEV_USER/logs/" | tr -d '\r' | grep -E '^toohuman_[0-9]+\.log$' | sort | tail -1; }
+last_before=$(latest_log)
+if [ "$NO_LAUNCH" = 1 ]; then
+  log "waiting for an external launch (AGI), 10 min cap ($START_TEMPS)"
+  end=$(( $(date +%s) + 600 ))
+  until [ "$(latest_log)" != "$last_before" ] && adb shell pidof $PKG >/dev/null 2>&1; do
+    [ $(date +%s) -lt $end ] || abort "no external launch within 10 min"; sleep 3
+  done
+  T_LAUNCH=$(dev_time); log "external launch seen at $T_LAUNCH"
+else
+  adb shell am force-stop $PKG
+  adb shell "am start -n $PKG/org.libsdl.app.SDLActivity" >/dev/null
+  T_LAUNCH=$(dev_time); log "launched at $T_LAUNCH ($START_TEMPS)"
+fi
 sleep 5
-LOGNAME=$(adb shell "ls $DEV_USER/logs/" | tr -d '\r' | grep -E '^toohuman_[0-9]+\.log$' | sort | tail -1)
-[ "$LOGNAME" != "$last_before" ] || { sleep 5; LOGNAME=$(adb shell "ls $DEV_USER/logs/" | tr -d '\r' | grep -E '^toohuman_[0-9]+\.log$' | sort | tail -1); }
+LOGNAME=$(latest_log)
+[ "$LOGNAME" != "$last_before" ] || { sleep 5; LOGNAME=$(latest_log); }
 L="$DEV_USER/logs/$LOGNAME"
 log "log: $LOGNAME"
 alive() { adb shell pidof $PKG >/dev/null 2>&1; }
@@ -129,7 +143,14 @@ press 304; log "Continue Campaign at $(dev_time)"
 end=$(( $(date +%s) + 120 ))
 until [ "$(last_dpf)" = 4305 ]; do alive || abort "process died while loading"; [ $(date +%s) -lt $end ] || abort "bridge idle (4,305 d/f) not reached; see the menu screenshot"; sleep 3; done
 T_IDLE=$(dev_time); shot "${LOGNAME%.log}_bridge"; log "bridge idle from $T_IDLE"
-sleep "$IDLE"
+if [ "$NO_LAUNCH" = 1 ]; then
+  log "holding bridge idle for the capture (until the app exits or ${IDLE} s)"
+  end=$(( $(date +%s) + IDLE ))
+  while alive && [ $(date +%s) -lt $end ]; do sleep 5; done
+  alive || log "app exited (capture finished?)"
+else
+  sleep "$IDLE"
+fi
 T_END=$(dev_time)
 
 # 6. Pull, stop, restore, summary.
