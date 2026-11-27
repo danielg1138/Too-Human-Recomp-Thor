@@ -1,0 +1,52 @@
+diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
+index e537280..265968e 100644
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -721,7 +721,7 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
+ CommandProcessor::~CommandProcessor() = default;
+ 
+ bool CommandProcessor::Initialize() {
+-  REXGPU_INFO("[port-build] build_tag=R103af-rpseq date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103ah-probe-rth date={} time={} up_telem={}", __DATE__,
+               __TIME__, PORT_UPLOAD_TELEMETRY);
+   // Initialize the gamma ramps to their default (linear) values - taken from
+   // what games set when starting with the sRGB (return value 1)
+diff --git a/src/graphics/pipeline/render_target/cache.cpp b/src/graphics/pipeline/render_target/cache.cpp
+index 853154c..75b91f9 100644
+--- a/src/graphics/pipeline/render_target/cache.cpp
++++ b/src/graphics/pipeline/render_target/cache.cpp
+@@ -48,6 +48,12 @@ static uint32_t s_rt_last_resource_formats[1 + xenos::kMaxColorRenderTargets] =
+ 
+ }  // namespace rex::graphics
+ 
++REXCVAR_DEFINE_INT32(probe_rt_height_cap_rows, 0, "GPU",
++                     "T-021 probe: cap host RT height (guest pixel rows, before resolution scale) for "
++                     "targets matching probe_rt_height_cap_pitch with 2x MSAA; 0 = off");
++REXCVAR_DEFINE_INT32(probe_rt_height_cap_pitch, 8, "GPU",
++                     "T-021 probe: pitch (tiles at 32 bpp) the height cap applies to");
++
+ REXCVAR_DEFINE_BOOL(mrt_edram_used_range_clamp_to_min, true, "GPU",
+                     "Clamp MRT EDRAM used range to minimum");
+ 
+@@ -867,7 +873,20 @@ uint32_t RenderTargetCache::GetRenderTargetHeight(uint32_t pitch_tiles_at_32bpp,
+   tile_rows =
+       std::min(tile_rows, (max_height_scaled << msaa_samples_y_log2) / tile_height_samples_scaled);
+   assert_not_zero(tile_rows);
+-  return tile_rows * (xenos::kEdramTileHeightSamples >> msaa_samples_y_log2);
++  uint32_t height = tile_rows * (xenos::kEdramTileHeightSamples >> msaa_samples_y_log2);
++  // T-021 (probe P2): cap the height of one pitch / 2x MSAA class.
++  const int32_t cap = REXCVAR_GET(probe_rt_height_cap_rows);
++  if (cap > 0 && msaa_samples == xenos::MsaaSamples::k2X &&
++      pitch_tiles_at_32bpp == uint32_t(REXCVAR_GET(probe_rt_height_cap_pitch))) {
++    static bool logged = false;
++    if (!logged) {
++      logged = true;
++      REXGPU_INFO("[port-probe-rth] cap_rows={} pitch={} msaa=2x (uncapped {})",
++                  (uint32_t(cap) + 7) & ~7u, pitch_tiles_at_32bpp, height);
++    }
++    height = std::min(height, (uint32_t(cap) + 7) & ~7u);
++  }
++  return height;
+ }
+ 
+ void RenderTargetCache::GetHostDepthStoreRectangleInfo(

@@ -1,7 +1,7 @@
 # Active Context (update after every run)
 
 **As of:** 2026-11-26 (Claude Code is the primary agent; the Cline Plan/Act split is optional, see `.clinerules/10-workflow-roles.md`)
-**Last completed run:** Run 103ag, probe P1 render-area clamp (card T-020, `toohuman_058`–`060`; probe reverted, Thor back on `R103af-rpseq`). See `RUN_LOG.md`.
+**Last completed run:** Run 103ah, probe P2 RT height cap (card T-021, `toohuman_062`–`064`; probe reverted, Thor back on `R103af-rpseq`). See `RUN_LOG.md`.
 **Deployed build:** Android jniLibs and the installed APK match SDK commit `995b324` (build `R103ac2-pcache`, tag `run-103ac`): everything through T-016 plus the persisted `VkPipelineCache` (T-017; device file `/sdcard/toohuman/user/cache/shaders/shareable/4D5307DE.fbo.vk.pcache`, 44 MB). Device `toohuman.toml` is the original.
 
 ## Where we are
@@ -34,6 +34,7 @@ Every 3D benchmark segment on the Thor is still **GPU-span-limited**. Latest num
 - 30 FPS needs GPU ≤30 ms: −18 ms idle, −30 to −34 ms combat. H-PR1 has to be fixed for any GPU win to reach the screen.
 
 ## Next step
+- **Run 103ah (probe, confirmed):** capping the main-RT class's image height at 720 rows cuts bins 13 → 5, but GPU is unchanged (47.4 = 47.4 ms), binning got more expensive, and the ~16 ms geometry pass stays Direct (15.5 ms). **Bins are not the lever; H-DM1b rejected.** Next: probes P3a (empty scissor on the geometry pass: fragment share) and P3b (skip every other draw: vertex/draw share), need user OK.
 - **Run 103ag (probe, confirmed):** clamping `renderArea` to the drawn 640×736 changes nothing: the Adreno driver keeps 13 bins of 672×160 (bins follow the attachment size), GPU 47.5 → 47.8 ms, geometry pass still Direct ~16 ms. **H-RA1 rejected.** Open: H-RA2 (host RT images sized to the used height; render-target-cache change) and H-DM1c (why the driver runs the geometry pass Direct). `--attract 10` works for GPU runs.
 - **Run 103af (confirmed, counter):** the ~16 ms Direct main-RT pass is the **main scene geometry pass** (i≈52–54 of ~81: 2,065 draws, 1.29 M vertices, depth test/write, 398 pipeline changes). All main-RT passes draw only **640×720** (scissor union) but are begun with render area **640×2048** (H-RA1 supported). 20 of ~27 main-RT passes are 1–30-draw fragments ended by `shm_up` (~6 ms/f). **Next: probe P1 (needs user OK):** clamp guest RT pass render area to the used rows; measure bins / Direct vs binned with render stages, GPU with `[port-perf]`.
 - **Device hygiene:** AGI/`gapit` re-enable `debug.graphics.gpu.profiler.perfetto=1` (cost +4.6 ms GPU in Run 103af) and `gpu_debug_layers=GraphicsSpy` (breaks Vulkan init). `thor_bench.sh` warns about both; reset with `adb shell setprop debug.graphics.gpu.profiler.perfetto 0` and `adb shell settings delete global gpu_debug_layers` (and `gpu_debug_app`, `gpu_debug_layer_app`, `enable_gpu_debug_layers`).

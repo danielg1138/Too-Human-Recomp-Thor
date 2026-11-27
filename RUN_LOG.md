@@ -53,6 +53,7 @@ Every run strictly adheres to:
 | **103ad** | Measurement only (build `R103ac2-pcache`, no code change, T-018): Adreno driver render stages via Perfetto (AGI System Profile failed: `traced_probes` crash-loops) | `toohuman_053` (baseline after reboot), `toohuman_054` + `port/out/agi/th_renderstages_bridge_idle.pftrace` (10 s, 190 frames): `0.1b` Bridge Idle (4,305 d/f) | 50.0 / gpu 47.8 (053); 50.2 / gpu 48.3 with render stages on (054) | **One Direct-mode (unbinned) pass of the main 2x RT takes 15.96 ms in every frame** (15.6–16.2, 190/190), pass 22–25 of ~26.7. Main RT 30.4 ms/f: Direct 8.2 passes 17.2 ms, binned 18.5 passes 13.2 ms. Binning 5.2 ms/f; GMEM loads/stores only 2.1 ms/f | **New lead (H-DM1, hypothesis): why the driver runs that pass Direct and what it draws.** Load/store traffic is not the main pass-split cost. Next: per-pass draw list for `0x0C84000` (instrumentation), then probes |
 | **103af** | Instrumentation (`R103af-rpseq`, T-019): ordered render-pass sequence dump `[port-rp-seq]` / `[port-rp-seq-pass]` (per-pass GPU ms, draws, state, scissor union, render area, begin/end site) | `toohuman_056.log` (render-stage property left on by gapit), `toohuman_057.log` (property off), automated: `0.1b` Bridge Idle (4,305 d/f) | 057: 49.9 / gpu 47.6 / busy 26.5 (= baseline); 056: 50.2 / gpu 52.2 (property on) | **The ~16 ms Direct pass is the main scene geometry pass:** i=52–54, 15.67–16.02 ms, **2,065 draws, 1.29 M vertices**, depth test/write on ~all, 398 pipeline changes, scissor union **640×720** vs render area **640×2048** (all 169 main-RT passes with draws stay in 640×720) | **H-DM1 answered (what it is); H-RA1 supported (65% of the render area is never drawn).** Next: probe clamping the render area to the used rows (needs user OK) |
 | **103ag** | **Probe** P1 (`R103ag-probe-ra`, T-020, never shipped; patch archived in `docs/history/probes/`): render area of guest passes patched to the drawn rectangle at pass end | `toohuman_058` (A: off), `toohuman_059` (B: on), `toohuman_060` + `port/out/agi/th_p1_probe_on.pftrace` (C: on, render stages): `0.1b` Bridge Idle | A 49.9 / gpu 47.5 · B 49.9 / gpu 47.8 | Probe worked (`patched=56.7/f`, rows 2,466 → 647 per pass, main RT `area=640x736`), but the driver still bins **13 bins of 672×160** (full attachment height); binning 985.5 vs 988.9 ms/10 s; geometry pass still Direct, 15.9–16.3 ms; screenshots identical | **H-RA1 rejected** (bins follow the attachment size, not `renderArea`). Next lever (hypothesis H-RA2): smaller host RT images, or why the driver picks Direct |
+| **103ah** | **Probe** P2 (`R103ah-probe-rth`, T-021, never shipped; patch archived): host image height of the pitch-8 2x class (main RT + its depth) capped at 720 rows | `toohuman_062` (A: off, after a reboot; `toohuman_061` aborted SLOW), `toohuman_063` (B: cap 720), `toohuman_064` + `port/out/agi/th_p2_cap720.pftrace` (C: cap 720, render stages): `0.1b` Bridge Idle | A 49.8 / gpu 47.4 · B 49.9 / gpu 47.4 | Cap active (`area=640x720`), bins **13 → 5** per binned main-RT pass, but binning stage 989 → **1,109 ms**/10 s, geometry pass **still Direct** (15.4–15.6 ms), GPU unchanged; bridge screenshot identical | **H-RA2 confirmed for bins, rejected as a lever; H-DM1b rejected** (bin count isn't why the geometry pass is Direct, nor what makes it 16 ms). Next: probes on what bounds the geometry pass (fragment vs vertex/draw) |
 
 ---
 
@@ -1565,6 +1566,33 @@ Every run strictly adheres to:
   2. **H-DM1b not tested:** bin count didn't change, so whether fewer bins would let the driver bin the geometry pass is still open; that pass stayed Direct (16.3 ms).
   3. **The probe was visually invariant** (as expected: every draw is inside the patched area), but it has no gain, so it is not promoted.
   4. **Next hypotheses (not measured):** *H-RA2:* host RT images sized to the used height (e.g. 640×736 instead of 640×2048) would cut bins to ~5; that is a render-target-cache change (EDRAM aliasing, resolves, transfers), not a probe-sized edit. *H-DM1c:* the driver picks Direct for the geometry pass for another reason (draw/vertex count, state changes, a GMEM budget for 2x MSAA × 96 bpp at this bin size); a probe could force a smaller attachment for that RT only to see whether bins and mode change.
+
+### Run 103ah: Probe P2, Host Image Height Capped for the Main-RT Class (`R103ah-probe-rth`, T-021)
+- **Context:** card T-021 (`tasks/done/T-021-probe-rt-height-cap.md`). **Probe** (cvars `probe_rt_height_cap_rows` / `probe_rt_height_cap_pitch`, default off, never shipped). `RenderTargetCache::GetRenderTargetHeight` returns at most 720 rows for pitch-8 2x targets (main RT `0x0C84000` and its depth `0x06842E0`), so image creation, framebuffers, render area, transfers, resolves and dumps all see 720. Code reverted after the run; patch `docs/history/probes/T-021_probe_rt_height_cap.patch`. The Thor runs `R103af-rpseq` again (render-stage property reset to 0; it was still 1 after Arm C).
+- **Runs (automated, `--attract 10`):** first Arm A `toohuman_061` aborted on a SLOW session (menu `proc_cpu` 149.2%) → snapshot, reboot. A `toohuman_062` (cap off, FAST 124.0%), B `toohuman_063` (cap 720, FAST 122.0%), C `toohuman_064` (cap 720, render stages, trace 17:20:5x → `port/out/agi/th_p2_cap720.pftrace`).
+- **Measurement:**
+  - B: `[port-probe-rth] cap_rows=720 pitch=8 msaa=2x (uncapped 2048)`; no `VK_ERROR`; depth pre-pass `xfer>rt[0x06842E0 b=736 p=8 2x d=1 fmt=1] gpu=2.598ms d=953 … area=640x720`; geometry pass `i=52 rt[0x0C84000 b=0 p=8 2x d=0 fmt=3] gpu=15.379ms d=2065 v=1295074 … sc=[0,0,640,720] full=2041 area=640x720`; `[port-rp-seq] … main=27 main_gpu=27.25ms`.
+  | | A: cap off (`toohuman_062`) | B: cap 720 (`toohuman_063`) |
+  |---|---|---|
+  | Idle p50 / gpu / CP busy | 49.8 / **47.4** / 26.7 | 49.9 / **47.4** / 25.9 |
+  | Main-RT GPU | 27.2–27.8 ms (Run 103af) | 27.25–27.29 ms |
+  | Geometry pass | 15.4–15.9 ms | 15.37–15.48 ms |
+  - Render stages, main RT 640 wide 2x color 64 + depth 32 bpp, 10 s:
+  | | Run 103ad (no cap) | Arm C (cap 720) |
+  |---|---|---|
+  | Surface | 640×2048 | 640×720 |
+  | Binned passes: bins × bin size | 13 × 672×160 | **5 × 672×160** |
+  | Binned main-RT passes / time | 3,516 / 2,510.5 ms | 5,250 / 2,823.8 ms |
+  | Direct main-RT passes / time / largest | 1,551 / 3,264.5 ms / 16.15 ms | 1,691 / 2,957.5 ms / **15.63 ms** |
+  | Depth-only main class (binned) | 13→5 bins: 623.3 ms | 2 bins: 616.5 ms |
+  | Binning stage total | 988.9 ms | **1,108.7 ms** |
+  | GMEM Load Depth/Stencil | 247.1 ms | 292.7 ms |
+  - Visuals: bridge screenshot (`shots/toohuman_063_bridge.png`) identical to Arm A apart from the character's pose.
+- **Verdict:**
+  1. **H-RA2 confirmed for bins (trace):** with a 720-row attachment the driver uses 5 bins (672×160) instead of 13. Bins follow the attachment size.
+  2. **…but rejected as a lever (A/B):** idle GPU 47.4 = 47.4 ms. The driver binned more passes (5,250 vs 3,516 per 10 s; fewer go Direct), the binning stage got *more* expensive (+120 ms/10 s), and the work moved rather than shrank.
+  3. **H-DM1b rejected (trace):** with 5 bins the geometry pass is still Direct, ~15.5 ms. Bin count is neither why the driver runs it Direct nor what makes it expensive. What bounds it (fragment fill at 2x MSAA, vertex shading of 1.29 M vertices, or per-draw cost of 2,065 draws / 382 pipeline changes) is unmeasured.
+  4. **Next (hypotheses, Process v3 §3.4 probes, need the user's OK):** P3a scissor the geometry pass to an empty rectangle (removes fragment work, keeps vertex + draw cost); P3b skip every other draw in that pass (per-draw + vertex cost); compare with the 15.5 ms. Together they split the pass into fragment vs vertex/draw work and point at the lever (MSAA / pixel shader vs draw batching / vertex shader).
 
 ---
 

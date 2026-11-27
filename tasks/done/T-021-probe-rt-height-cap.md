@@ -49,6 +49,9 @@ cmake --build sdk/rexglue-sdk/out/build/android-arm64 --target rexruntime rexgpu
 Success = no `error:` lines. Deploy per `.clinerules/20-build-deploy.md`; property 0 for Arms A/B.
 
 ## Act report
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+- Files changed (reverted after the run, archived as `docs/history/probes/T-021_probe_rt_height_cap.patch`): `src/graphics/pipeline/render_target/cache.cpp` (two cvars, cap in `GetRenderTargetHeight`, `[port-probe-rth]`), build tag `R103ah-probe-rth`. No header changes.
+- Build ok; deployed, `cmp` ok; arms `toohuman_061` (aborted SLOW → reboot), `062`, `063`, `064`.
+- Unexpected: bins dropped 13 → 5 but binning got more expensive and the geometry pass stayed Direct; GPU unchanged. The render-stage property reset after Arm C didn't take (fixed by hand).
+
+## Review
+Probe result in RUN_LOG Run 103ah: H-RA2 holds for bins but gives no GPU time; H-DM1b rejected. Code reverted; Thor back on `R103af-rpseq`, property 0.
