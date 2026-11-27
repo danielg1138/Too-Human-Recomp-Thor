@@ -1,7 +1,7 @@
 # T-014: Core placement per thread + GPU clock/load (H-SD1)
 
 **Run:** Run 103z (one plain idle run)   **Type:** instrumentation (game behavior and visuals unchanged)
-**Written by:** Claude Code, 2026-11-26   **Build tag:** `R103z-place`   **Status:** draft, waiting for the user's OK
+**Written by:** Claude Code, 2026-11-26   **Build tag:** `R103z-place`   **Status:** approved by user 2026-11-26, implemented (SDK `f19435b`)
 
 ## Goal
 Run 103y ran ~2.5 ms more idle CP busy than Run 103x (30.5 / 29.9 vs 28.0 ms) on the same scene and the same GPU time. Every CP part got 9–12% slower, `proc_cpu` went 147 → 165%, and `cp_idle` went 6 → 26 ms per window, so the guest threads got slower too. The sampled cluster clocks, the code, the temperature and ClusterTune (static, unchanged, user 2026-11-26) don't explain it.
@@ -122,6 +122,10 @@ Success = no `error:` lines, the tag count is 1, the format count is ≥ 4, and 
 - **GPU clock:** if `mhz=` stays at the top level (680) in every idle window, the GPU clock is ruled out as a session variable (consistent with GPU time 48.1 / 48.2 in both sessions).
 
 ## Act report (filled in after the edit)
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+- Files changed (SDK): `src/graphics/command_processor.cpp` only. Includes `<sched.h>`, `<cerrno>`; cvar `perf_sys_place_hz` (INT32, default 10, clamped 0–20); file-static T-014 state and `PortTopoCheck` / `PortPlaceSample` / `PortPlaceLogWindow` before `LogSystemSampler`; `LogSystemSampler` calls `PortTopoCheck` (every call when async, first call only when inline) and stores the top 8 tids for the next placement window (`[port-perf-sys]` format unchanged); the T-013 worker uses `wait_for(1000/hz ms)`; `sched_getcpu` + `gettid` after `PortVblCpSwap`; `[port-perf-cpcpu]` printed right after `PortSysSamplerKick`; build tag `R103z-place`.
+- Files changed (project): `scripts/android/thor_log.py`: new tags attached per window; `cp7%` (CP swaps on the fastest policy from `[port-perf-topo]`; windows before the first topo line use the first one in the log) and `gmhz` columns.
+- Commands: Android build clean (no `error:`). `grep -c R103z-place` = 1; new-format string count = 4. `digest toohuman_031.log --all --from 23:02:15 --to 23:04:00` matches the pre-change output exactly, plus `-` in the two new columns; a synthetic new-format window gives `cp7% 75` (30 of 40 swaps) and `gmhz 680`. jniLibs, install copy and APK libs match (`cmp`). APK installed; device `toohuman.toml` has no `perf_sys` key.
+- Unexpected: the first window has no tracked threads in `[port-perf-place]` (the set is adopted from the first sampler call), and the topo line first appears after the first `[port-perf]` line, hence the fallback in `thor_log.py`.
+
+## Review (Claude Code, 2026-11-26)
+Matches the card. One file in the SDK, no `include/` or generated-code changes, all state file-static. The CP thread gets only one `sched_getcpu` per swap, plus one topology read on the first window in inline mode only. Sampler-side state is touched only by the thread that runs `LogSystemSampler` (the worker when async); `s_cp_tid` and `s_cpu_count` are atomics. No affinity or priority changes. Run 103z pending.

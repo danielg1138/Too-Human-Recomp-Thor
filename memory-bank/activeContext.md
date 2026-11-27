@@ -2,7 +2,7 @@
 
 **As of:** 2026-11-26 (Claude Code is the primary agent; the Cline Plan/Act split is optional, see `.clinerules/10-workflow-roles.md`)
 **Last completed run:** Run 103y, same-build A/B of the system sampler off the CP thread (`toohuman_031.log` async, `toohuman_032.log` inline, build `R103y-sysasync`, card T-013). See `RUN_LOG.md`.
-**Deployed build:** Android jniLibs and the installed APK match SDK commit `d5a2c14` (tag `run-103y`, build `R103y-sysasync`): sampler async by default (`perf_sys_sampler_async = true`), T-012 vblank counters, `[port-perf-win]` timer. Device `toohuman.toml` is back to the original (no `perf_sys` key).
+**Deployed build:** Android jniLibs and the installed APK match SDK commit `f19435b` (build `R103z-place`, card T-014, Run 103z pending): T-013 async sampler plus core-placement / GPU-clock lines (`[port-perf-topo]`, `[port-perf-cpcpu]`, `[port-perf-place]`, `[port-perf-gpuclk]`). Device `toohuman.toml` is the original (no `perf_sys` key).
 
 ## Where we are
 Every 3D benchmark segment on the Thor is still **GPU-span-limited**. Latest numbers, Run 103v Arm A (T-010 on): bridge idle p50 50.0 ms, gpu 48.1, CP busy 28.3–28.7, histogram 9/87/4 %; combat p50 66.5 ms, gpu 60.6, 0 frames > 100 ms; no lock-bound frames anywhere. Older table (Run 103a, matches Run 102):

@@ -50,3 +50,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | Run 103x | Deployed + benchmark (`toohuman_030.log`), CP swap vblank-gated, guest 2 frames ahead, 44/69 idle 4-vblank frames follow the telemetry window | `run-103x` (both repos) |
 | T-013 | `[port-perf-sys]` sampler on a worker thread (cvar `perf_sys_sampler_async`), `[port-perf-win]` timer, tag `R103y-sysasync` | SDK `d5a2c14` |
 | Run 103y | Same-build A/B (`toohuman_031.log` async, `toohuman_032.log` inline), H-PC1d confirmed: window-adjacent 4-vblank frames 45 → 8; session base rate higher than Run 103x | `run-103y` (both repos) |
+| T-014 | Core placement + GPU clock telemetry (`[port-perf-topo]`, `[port-perf-cpcpu]`, `[port-perf-place]`, `[port-perf-gpuclk]`, cvar `perf_sys_place_hz`), `thor_log.py` `cp7%`/`gmhz`, tag `R103z-place` | SDK `f19435b` |

@@ -114,13 +114,25 @@ def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, 
     # One row per [port-perf] window; attach the cp/present/sys lines that follow it.
     windows = []
     cur = None
+    prime_cpus = None  # T-014: CPUs of the fastest policy, from the latest [port-perf-topo]
     for t, tag, b in rows:
-        if tag == "port-perf":
-            cur = {"t": t, "perf": b}
+        if tag == "port-perf-topo":
+            pols = [(int(m.group(4)), int(m.group(2)), int(m.group(3)))
+                    for m in re.finditer(r"policy(\d+)=(\d+)-(\d+) max=(\d+)", b)]
+            if pols:
+                _, lo, hi = max(pols)
+                prime_cpus = (lo, hi)
+        elif tag == "port-perf":
+            cur = {"t": t, "perf": b, "prime": prime_cpus}
             windows.append(cur)
         elif cur is not None and tag in ("port-perf-cp", "port-perf-present", "port-perf-sys",
-                                         "port-perf-hist"):
+                                         "port-perf-hist", "port-perf-cpcpu", "port-perf-place",
+                                         "port-perf-gpuclk"):
             cur.setdefault(tag, b)
+    first_prime = next((w["prime"] for w in windows if w["prime"]), prime_cpus)
+    for w in windows:
+        if w["prime"] is None:
+            w["prime"] = first_prime
     recs = []
     for w in windows:
         p = w["perf"]
@@ -135,6 +147,13 @@ def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, 
         mm = re.search(r"mode\[ui=(\d+) guest=(\d+)", pr)
         temp = re.search(r"temp=([\d.]+)C", w.get("port-perf-sys", ""))
         low = re.search(r"1%_low=[\d.]+fps\(([\d.]+)ms\)", w.get("port-perf-hist", ""))
+        cp7 = None  # T-014: CP swaps on the prime policy, %
+        cc = re.search(r"swaps=(\d+) cpu=([\d/]+)", w.get("port-perf-cpcpu", ""))
+        if cc and w["prime"] and int(cc.group(1)) > 0:
+            hist = [int(x) for x in cc.group(2).split("/")]
+            lo, hi = w["prime"]
+            cp7 = 100.0 * sum(hist[lo:hi + 1]) / int(cc.group(1))
+        gm = re.search(r"mhz=(\d+)/", w.get("port-perf-gpuclk", ""))
         recs.append({
             "t": w["t"], "frm": int(kv(p, "frames") or 0), "dpf": dpf,
             "p50": kv(p, "p50", "ms"), "p90": kv(p, "p90", "ms"), "max": kv(p, "max", "ms"),
@@ -143,15 +162,16 @@ def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, 
             "mode": "{}/{}".format(mm.group(1), mm.group(2)) if mm else "-",
             "temp": float(temp.group(1)) if temp else None,
             "low": float(low.group(1)) if low else None,
+            "cp7": cp7, "gmhz": float(gm.group(1)) if gm else None,
         })
 
-    hdr = "frm  p50   p90   max   gpu    d/f   pm4  busy  wait  pres  mode(ui/g)  temp  1%low"
+    hdr = "frm  p50   p90   max   gpu    d/f   pm4  busy  wait  pres  mode(ui/g)  temp  1%low  cp7%  gmhz"
 
     def row(r):
-        return "{:>4} {} {} {} {} {:>6} {} {} {} {} {:>10} {} {}".format(
+        return "{:>4} {} {} {} {} {:>6} {} {} {} {} {:>10} {} {} {} {}".format(
             r["frm"], fmt(r["p50"]), fmt(r["p90"]), fmt(r["max"]), fmt(r["gpu"]), r["dpf"],
             fmt(r["pm4"]), fmt(r["busy"]), fmt(r["wait"]), fmt(r["pres"]), r["mode"],
-            fmt(r["temp"]), fmt(r["low"], 6))
+            fmt(r["temp"]), fmt(r["low"], 6), fmt(r["cp7"], 5, 0), fmt(r["gmhz"], 5, 0))
 
     filt = ", draws/f >= {}".format(min_draws) if min_draws else ""
     if t_from or t_to:
@@ -185,7 +205,7 @@ def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, 
                    "max": max((r["max"] for r in s if r["max"] is not None), default=None),
                    "temp": max((r["temp"] for r in s if r["temp"] is not None), default=None),
                    "dpf": int(med([r["dpf"] for r in s]))}
-            for k in ("p50", "p90", "gpu", "pm4", "busy", "wait", "pres", "low"):
+            for k in ("p50", "p90", "gpu", "pm4", "busy", "wait", "pres", "low", "cp7", "gmhz"):
                 agg[k] = med([r[k] for r in s])
             print("  {} {} {:>3}  {}".format(s[0]["t"], s[-1]["t"], len(s), row(agg)))
     print("\nNext: window LOG HH:MM:SS for full lines of one window; grep LOG TAG --from/--to;"
