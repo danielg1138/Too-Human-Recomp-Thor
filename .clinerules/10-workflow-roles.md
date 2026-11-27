@@ -21,6 +21,7 @@ The older Cline split (OpenRouter Claude as Plan, local Qwen as Act) is optional
    - Commit after every reviewed card. Pushing needs the user's OK.
 
 ## Per run on the Thor
+**Non-combat runs: `bash scripts/android/thor_bench.sh LABEL --tag <build_tag> [--toml "k = v"] [--cool]`** does steps 0–4 below unattended (snapshot, save check/restore, launch, session check, intro skip, attract, Continue Campaign, bridge idle, pull, force-stop, toml restore) and prints the idle summary. Use the manual steps for combat and user playtests.
 0. Device snapshot before the run: `bash scripts/android/thor_snapshot.sh run_NNN` (settings, CPU caps, cpusets, `core_ctl`, WALT tunables, `top`). If the digest's session check says SLOW, snapshot again before rebooting the Thor (Run 103z-2: a reboot restored the fast rate).
 1. Deploy with `20-build-deploy.md` (copy `.so` files, `cmp`, Gradle with `JAVA_HOME`, `adb install -r`, check the libs inside the APK).
 2. Smoke check within ~30 s of launch, then again after boot: `python3 scripts/android/thor_log.py pull --expect-tag <tag>`. Never read a raw log into context. After the shader compile, wait ~30 s for the 2-draw menu windows and read the digest's `== session check`: if the menu row says SLOW, take a snapshot, force-stop, reboot the Thor, and relaunch before the user plays.

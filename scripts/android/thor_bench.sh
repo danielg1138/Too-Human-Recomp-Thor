@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Automated Thor idle benchmark (Process v3, docs/PROCESS_V3.md §3.1).
+# Route: launch -> shader compile -> session check -> intro skip (A) -> attract -> Start ->
+#        Continue Campaign (A) -> bridge idle -> pull log -> force-stop -> restore save (+ toml).
+#
+# Usage: bash scripts/android/thor_bench.sh LABEL [options]
+#   --tag BUILD_TAG     expected [port-build] tag (checked; abort on mismatch)
+#   --toml "k = v"      append a line to the device toohuman.toml for this run (restored after)
+#   --attract S         seconds on the attract screen (default 60)
+#   --idle S            seconds of bridge idle after the first 4,305 d/f window (default 100)
+#   --cool              wait until cpu-1-9 <= 41 C and gpuss-0 <= 40 C before launch (20 min cap)
+#   --no-session-abort  continue even if the session check says SLOW
+# Writes port/out/thor-logs/<log>.bench.txt (phase times) and screenshots under port/out/thor-logs/shots/.
+# Input: raw evdev events on the real controller (adb `input` keyevents don't reach SDL's controller).
+set -u
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT"
+LABEL="${1:?usage: thor_bench.sh LABEL [options]}"; shift
+TAG=""; TOML_EXTRA=""; ATTRACT=60; IDLE=100; COOL=0; SESSION_ABORT=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --tag) TAG="$2"; shift 2 ;;
+    --toml) TOML_EXTRA="$2"; shift 2 ;;
+    --attract) ATTRACT="$2"; shift 2 ;;
+    --idle) IDLE="$2"; shift 2 ;;
+    --cool) COOL=1; shift ;;
+    --no-session-abort) SESSION_ABORT=0; shift ;;
+    *) echo "unknown option $1"; exit 64 ;;
+  esac
+done
+
+PKG=com.toohuman.recomp
+SAVE_BACKUP=docs/history/save_backups/2026-11-23_thor_pre_run103v/B13EBABEBABEBABE
+DEV_USER=/sdcard/toohuman/user
+SHOTS=port/out/thor-logs/shots
+mkdir -p "$SHOTS"
+TMP="$(mktemp -d)"
+log() { echo "[bench $(date +%T)] $*"; }
+dev_time() { adb shell date +%T | tr -d '\r'; }
+
+# Save md5 of the backup, for checks before and after.
+(cd "$SAVE_BACKUP" && find . -type f | sort | xargs md5 -r) | awk '{print $1}' > "$TMP/save_ref"
+save_ok() { adb shell "cd $DEV_USER/B13EBABEBABEBABE && find . -type f | sort | xargs md5sum" | awk '{print $1}' | diff -q - "$TMP/save_ref" >/dev/null; }
+restore_save() { adb push "$SAVE_BACKUP" "$DEV_USER/" >/dev/null && save_ok && log "save restored (md5 ok)" || log "SAVE RESTORE FAILED"; }
+TOML_BACKUP=""
+restore_toml() {
+  if [ -n "$TOML_BACKUP" ]; then
+    adb push "$TOML_BACKUP" "$DEV_USER/toohuman.toml" >/dev/null
+    adb shell cat "$DEV_USER/toohuman.toml" | cmp -s - "$TOML_BACKUP" && log "toml restored" || log "TOML RESTORE FAILED"
+  fi
+}
+cleanup() { adb shell am force-stop $PKG; restore_save; restore_toml; }
+abort() { log "ABORT: $*"; cleanup; exit 2; }
+
+adb get-state >/dev/null 2>&1 || { echo "no device"; exit 1; }
+
+# Controller node, found by name (the eventN number can change between boots).
+EV=$(adb shell getevent -pl 2>/dev/null | tr -d '\r' | awk '/^add device/{dev=$4} /name:/ && /"Odin Controller"/{print dev; exit}')
+[ -n "$EV" ] || { echo "Odin Controller not found"; exit 1; }
+press() {  # $1 = evdev key code (304 A, 305 B, 315 Start)
+  adb shell "sendevent $EV 1 $1 1; sendevent $EV 0 0 0; sleep 0.12; sendevent $EV 1 $1 0; sendevent $EV 0 0 0"
+}
+PHYS=$(adb shell dumpsys display | tr -d '\r' | grep -m1 'DisplayDeviceInfo{"Built-in Screen"' | sed -E 's/.*uniqueId="local:([0-9]+)".*/\1/')
+shot() { adb exec-out screencap -p -d "$PHYS" > "$SHOTS/$1.png" 2>/dev/null; }
+
+log "snapshot: $(bash scripts/android/thor_snapshot.sh "bench_$LABEL")"
+save_ok || { log "device save differs from backup: restoring first"; restore_save; }
+
+if [ -n "$TOML_EXTRA" ]; then
+  TOML_BACKUP="$TMP/toohuman.toml.orig"
+  adb shell cat "$DEV_USER/toohuman.toml" > "$TOML_BACKUP"
+  cp "$TOML_BACKUP" "$TMP/toohuman.toml.run"; printf '%s\n' "$TOML_EXTRA" >> "$TMP/toohuman.toml.run"
+  adb push "$TMP/toohuman.toml.run" "$DEV_USER/toohuman.toml" >/dev/null
+  log "toml: appended '$TOML_EXTRA'"
+fi
+
+temps() { adb shell 'for z in /sys/class/thermal/thermal_zone*; do t=$(cat $z/type); case $t in cpu-1-9|gpuss-0) echo -n "$t=$(cat $z/temp) ";; esac; done' | tr -d '\r'; }
+if [ "$COOL" = 1 ]; then
+  end=$(( $(date +%s) + 1200 ))
+  while [ $(date +%s) -lt $end ]; do
+    r=$(temps); c=$(echo "$r" | sed -E 's/.*cpu-1-9=([0-9]+).*/\1/'); g=$(echo "$r" | sed -E 's/.*gpuss-0=([0-9]+).*/\1/')
+    [ "$c" -le 41000 ] && [ "$g" -le 40000 ] && break; sleep 15
+  done
+fi
+START_TEMPS=$(temps)
+
+last_before=$(adb shell "ls $DEV_USER/logs/" | tr -d '\r' | grep -E '^toohuman_[0-9]+\.log$' | sort | tail -1)
+adb shell am force-stop $PKG
+adb shell "am start -n $PKG/org.libsdl.app.SDLActivity" >/dev/null
+T_LAUNCH=$(dev_time); log "launched at $T_LAUNCH ($START_TEMPS)"
+sleep 5
+LOGNAME=$(adb shell "ls $DEV_USER/logs/" | tr -d '\r' | grep -E '^toohuman_[0-9]+\.log$' | sort | tail -1)
+[ "$LOGNAME" != "$last_before" ] || { sleep 5; LOGNAME=$(adb shell "ls $DEV_USER/logs/" | tr -d '\r' | grep -E '^toohuman_[0-9]+\.log$' | sort | tail -1); }
+L="$DEV_USER/logs/$LOGNAME"
+log "log: $LOGNAME"
+alive() { adb shell pidof $PKG >/dev/null 2>&1; }
+last_dpf() { adb shell "grep 'port-perf\]' $L | tail -1" | tr -d '\r' | sed -nE 's/.*draws=[0-9]+\(([0-9]+)\/f\).*/\1/p'; }
+nwin() { adb shell "grep -c 'port-perf\]' $L" 2>/dev/null | tr -d '\r'; }
+
+# 1. Shader compile: wait for the first window (7 min cap).
+end=$(( $(date +%s) + 420 ))
+while [ "$(nwin)" -lt 1 ] 2>/dev/null; do alive || abort "process died during compile"; [ $(date +%s) -lt $end ] || abort "no window after 7 min"; sleep 5; done
+T_COMPILED=$(dev_time); log "first window at $T_COMPILED"
+if [ -n "$TAG" ]; then
+  adb shell "grep -m1 'port-build' $L" | grep -q "build_tag=$TAG " || abort "build tag is not $TAG"
+fi
+
+# 2. Session check on the logo/menu windows (~30 s), via the digest.
+sleep 30
+adb pull "$L" "$TMP/$LOGNAME" >/dev/null
+SESSION=$(python3 scripts/android/thor_log.py digest "$TMP/$LOGNAME" | sed -n '/== session check/,/^$/p' | grep "menu (2 d/f)")
+log "session: ${SESSION:-no menu row}"
+if echo "$SESSION" | grep -q SLOW && [ "$SESSION_ABORT" = 1 ]; then
+  abort "session check SLOW: snapshot, reboot the Thor, rerun"
+fi
+
+# 3. Intro: wait for the cutscene (>= 1,500 d/f), then skip it with A.
+end=$(( $(date +%s) + 120 ))
+until [ "$(last_dpf)" -ge 1500 ] 2>/dev/null; do alive || abort "process died before the intro"; [ $(date +%s) -lt $end ] || abort "intro never started"; sleep 2; done
+sleep 3; press 304; sleep 8; shot "${LOGNAME%.log}_attract"
+T_ATTRACT=$(dev_time); log "attract from $T_ATTRACT (screenshot saved)"
+
+# 4. Attract, then Start -> main menu -> A (Continue Campaign).
+sleep "$ATTRACT"
+press 315; sleep 5; shot "${LOGNAME%.log}_menu"; T_MENU=$(dev_time)
+press 304; log "Continue Campaign at $(dev_time)"
+
+# 5. Bridge idle: wait for 4,305 d/f, then idle for $IDLE seconds.
+end=$(( $(date +%s) + 120 ))
+until [ "$(last_dpf)" = 4305 ]; do alive || abort "process died while loading"; [ $(date +%s) -lt $end ] || abort "bridge idle (4,305 d/f) not reached; see the menu screenshot"; sleep 3; done
+T_IDLE=$(dev_time); shot "${LOGNAME%.log}_bridge"; log "bridge idle from $T_IDLE"
+sleep "$IDLE"
+T_END=$(dev_time)
+
+# 6. Pull, stop, restore, summary.
+python3 scripts/android/thor_log.py pull ${TAG:+--expect-tag "$TAG"} > "$TMP/pull.txt" 2>&1
+cleanup
+LOCAL="port/out/thor-logs/$LOGNAME"
+cat > "${LOCAL%.log}.bench.txt" <<EOF
+label=$LABEL
+log=$LOGNAME
+tag=${TAG:-unchecked}
+toml_extra=${TOML_EXTRA:-none}
+start_temps=$START_TEMPS
+launch=$T_LAUNCH
+compiled=$T_COMPILED
+attract=$T_ATTRACT
+menu=$T_MENU
+idle_from=$T_IDLE
+idle_to=$T_END
+EOF
+log "phases: ${LOCAL%.log}.bench.txt"
+python3 scripts/android/thor_log.py digest "$LOCAL" | sed -n '/== session check/,/^$/p'
+python3 scripts/android/thor_log.py digest "$LOCAL" --all --from "$T_IDLE" --to "$T_END" | sed -n '/== windows/,$p' | head -3
+python3 scripts/android/thor_log.py digest "$LOCAL" --from "$T_IDLE" --to "$T_END" | sed -n '/== segments/,/^$/p'
+rm -rf "$TMP"
