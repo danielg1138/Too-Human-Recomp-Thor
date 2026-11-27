@@ -1,7 +1,7 @@
 # T-012: Vblank-relative timing of VdSwap, CP swap and the vblank interrupt (H-PC1c)
 
 **Run:** Run 103x   **Type:** instrumentation (behavior and visuals unchanged)
-**Written by:** Claude Code, 2026-11-26   **Build tag:** `R103x-vblank`   **Status:** awaiting user OK
+**Written by:** Claude Code, 2026-11-26   **Build tag:** `R103x-vblank`   **Status:** approved by user 2026-11-26, implemented
 
 ## Goal
 Bridge idle runs at 50 ms (3 vblanks at 60 Hz), but 4% of frames take 67 ms (4 vblanks), and the user still feels a hitch every few seconds. Run 103s ruled out GPU time and late submission for those frames (H-PC1 and H-PC1b rejected: GPU time 48.7 vs 48.2 ms, GPU idle gap ~1 ms). **H-PC1c (Hypothesis):** a 67 ms frame happens when the frame's swap lands just after a vblank instead of just before it, because there is only ~1.5 ms of slack (GPU ~48.4 of 50 ms). The vblank itself may also arrive late. This card measures where each frame's swap lands relative to the emulated vblank, for 50 ms and 67 ms frames separately. The run should make clear which of four explanations fits.
@@ -77,6 +77,11 @@ Success = no `error:` lines, both counts ≥ 1. Then deploy per `.clinerules/20-
 | H-PC1c verdict | one of c-a / c-b / c-c / c-d chosen from idle 4-vblank vs 3-vblank frames, quoting `[port-vbl]` and `[port-vbl-frame]` lines; if two fit, report both with counts |
 
 ## Act report (filled in after the edit)
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+- Files changed (SDK): new `src/system/port_vblank_stats.{h,cpp}` (+ `src/system/CMakeLists.txt`); `src/graphics/graphics_system.cpp` (`PortVblMark` in the vsync catch-up loop, `PortVblRegRead` for 0x194C/0x1951); `src/system/function_dispatcher.cpp` (`ExecuteInterrupt`: `TryAcquire` + contended-only wait timer, whole-call timer via a scope struct, same lock and scope); `src/kernel/xboxkrnl/xboxkrnl_video.cpp` (`PortVblGuestSwap` at `VdSwap_entry` entry); `src/graphics/command_processor.cpp` (forward decls, `PortVblCpSwap` + `[port-vbl-frame]` at `XE_SWAP`, `PortVblLogWindow` in the window block, build tag `R103x-vblank`).
+- `wfn` per frame = delta of the existing `g_port_perf_bs_wait_fences_ns` (reset by the window block with `exchange(0)`; on the frame after a reset the delta is the new value, so that one frame per window can miss a little).
+- Guest/CP swap pairing: CP swap #N ↔ guest `VdSwap` #N via an 8-entry ring; resyncs if out of step (`guest_ph`/`cp_lag` print −1 then).
+- Commands: Android build clean (no new warnings in touched files). `grep -c R103x-vblank` = 1, `grep -c "port-vbl\]"` (runtime) = 1; librexruntime exports 6 `PortVbl*` symbols, librexgpu-xenos imports 4. jniLibs, install copy and APK libs match (`cmp`).
+- Unexpected: none.
+
+## Review (Claude Code, 2026-11-26)
+Matches the card. Measurement only: vsync timing, catch-up loop and `kernel_time` walk unchanged; `ExecuteInterrupt` holds the same lock for the same scope. No `include/` or generated-code changes. Run 103x pending.

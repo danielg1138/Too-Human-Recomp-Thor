@@ -1502,7 +1502,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..1ef6138 100644
+index a744375..2a226ef 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,18 @@
@@ -1545,7 +1545,7 @@ index a744375..1ef6138 100644
                      "Refresh page-valid state from GPU-written memory at frame end. "
                      "Disable for minor CPU overhead reduction, but may break memory coherency.")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
-@@ -80,12 +95,176 @@ REXCVAR_DEFINE_BOOL(async_shader_compilation, true, "GPU",
+@@ -80,12 +95,185 @@ REXCVAR_DEFINE_BOOL(async_shader_compilation, true, "GPU",
                      "pipelines are being prepared.")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
@@ -1571,6 +1571,15 @@ index a744375..1ef6138 100644
 +void PortPerfLogRpEndSites(float f_count);                // T-007
 +void PortLockLogWindow(float f_count);                    // T-009, defined in librexruntime
 +void PortVfsLogWindow(float f_count);                     // T-010, defined in librexruntime
++// T-012 (H-PC1c), defined in librexruntime (src/system/port_vblank_stats.cpp).
++struct PortVblFrame {
++  uint32_t n_vbl;
++  float cp_phase_ms, guest_phase_ms, cp_lag_ms, max_int_ms;
++  uint32_t catch_up;
++  float isr_wait_max_ms;
++};
++PortVblFrame PortVblCpSwap(uint64_t now_ns);
++void PortVblLogWindow(float f_count);
 +std::atomic<uint64_t> g_port_perf_cp_idle_us{0};
 +std::atomic<uint64_t> g_port_perf_memexport_draws{0};
 +std::atomic<uint64_t> g_port_perf_memexport_full{0};
@@ -1722,7 +1731,7 @@ index a744375..1ef6138 100644
  ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
    if (value == "fast") {
      return ReadbackResolveMode::kFast;
-@@ -99,6 +278,137 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
+@@ -99,6 +287,137 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
    return ReadbackResolveMode::kDisabled;
  }
  
@@ -1860,16 +1869,16 @@ index a744375..1ef6138 100644
  }  // namespace
  
  CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
-@@ -116,6 +426,8 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
+@@ -116,6 +435,8 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103w-telemoff date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103x-vblank date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
    // VdGetCurrentDisplayGamma.
-@@ -211,17 +523,19 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -211,17 +532,19 @@ void CommandProcessor::WorkerThreadMain() {
      }
  
      uint32_t write_ptr_index = write_ptr_index_.load();
@@ -1892,7 +1901,7 @@ index a744375..1ef6138 100644
            rex::thread::Wait(write_ptr_index_event_.get(), true,
                              std::chrono::milliseconds(wait_time_ms));
          }
-@@ -230,22 +544,34 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -230,22 +553,34 @@ void CommandProcessor::WorkerThreadMain() {
          loop_count++;
          write_ptr_index = write_ptr_index_.load();
        } while (worker_running_ && pending_fns_.empty() &&
@@ -1936,7 +1945,7 @@ index a744375..1ef6138 100644
      }
  
      // FIXME: We're supposed to process the WAIT_UNTIL register at this point,
-@@ -312,12 +638,16 @@ bool CommandProcessor::SetupContext() {
+@@ -312,12 +647,16 @@ bool CommandProcessor::SetupContext() {
  void CommandProcessor::ShutdownContext() {}
  
  void CommandProcessor::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
@@ -1953,7 +1962,7 @@ index a744375..1ef6138 100644
    // CP_RB_RPTR_ADDR Ring Buffer Read Pointer Address 0x70C
    // ptr = RB_RPTR_ADDR, pointer to write back the address to.
    read_ptr_writeback_ptr_ = ptr;
-@@ -614,27 +944,36 @@ void CommandProcessor::ReturnFromWait() {}
+@@ -614,27 +953,36 @@ void CommandProcessor::ReturnFromWait() {}
  
  uint32_t CommandProcessor::ExecutePrimaryBuffer(uint32_t read_index, uint32_t write_index) {
    SCOPE_profile_cpu_f("gpu");
@@ -1997,7 +2006,7 @@ index a744375..1ef6138 100644
  
    // Execute commands!
    memory::RingBuffer reader(memory_->TranslatePhysical(ptr), count * sizeof(uint32_t));
-@@ -643,20 +982,20 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
+@@ -643,20 +991,20 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
      if (!ExecutePacket(&reader)) {
        // Return up a level if we encounter a bad packet.
        REXGPU_ERROR("**** INDIRECT RINGBUFFER: Failed to execute packet.");
@@ -2020,7 +2029,7 @@ index a744375..1ef6138 100644
        break;
      }
    } while (reader.read_count());
-@@ -674,10 +1013,16 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
+@@ -674,10 +1022,16 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
    }
  
    switch (packet_type) {
@@ -2039,7 +2048,7 @@ index a744375..1ef6138 100644
      case 0x02:
        return ExecutePacketType2(reader, packet);
      case 0x03:
-@@ -695,9 +1040,14 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
+@@ -695,9 +1049,14 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
  
    uint32_t count = ((packet >> 16) & 0x3FFF) + 1;
    if (reader->read_count() < count * sizeof(uint32_t)) {
@@ -2057,7 +2066,7 @@ index a744375..1ef6138 100644
    }
  
    uint32_t base_index = (packet & 0x7FFF);
-@@ -714,6 +1064,15 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
+@@ -714,6 +1073,15 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
  bool CommandProcessor::ExecutePacketType1(memory::RingBuffer* reader, uint32_t packet) {
    // Type-1 packet.
    // Contains two registers of data. Type-0 should be more common.
@@ -2073,7 +2082,7 @@ index a744375..1ef6138 100644
    uint32_t reg_index_1 = packet & 0x7FF;
    uint32_t reg_index_2 = (packet >> 11) & 0x7FF;
    uint32_t reg_data_1 = reader->ReadAndSwap<uint32_t>();
-@@ -736,9 +1095,14 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -736,9 +1104,14 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
    auto data_start_offset = reader->read_offset();
  
    if (reader->read_count() < count * sizeof(uint32_t)) {
@@ -2091,7 +2100,7 @@ index a744375..1ef6138 100644
    }
  
    // & 1 == predicate - when set, we do bin check to see if we should execute
-@@ -752,6 +1116,16 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -752,6 +1125,16 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      }
    }
  
@@ -2108,7 +2117,7 @@ index a744375..1ef6138 100644
    bool result = false;
    switch (opcode) {
      case PM4_ME_INIT:
-@@ -760,19 +1134,30 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -760,19 +1143,30 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      case PM4_NOP:
        result = ExecutePacketType3_NOP(reader, packet, count);
        break;
@@ -2143,7 +2152,7 @@ index a744375..1ef6138 100644
      case PM4_REG_RMW:
        result = ExecutePacketType3_REG_RMW(reader, packet, count);
        break;
-@@ -797,24 +1182,42 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -797,24 +1191,42 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      case PM4_EVENT_WRITE_ZPD:
        result = ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
        break;
@@ -2192,7 +2201,7 @@ index a744375..1ef6138 100644
      case PM4_IM_LOAD:
        result = ExecutePacketType3_IM_LOAD(reader, packet, count);
        break;
-@@ -881,8 +1284,8 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -881,8 +1293,8 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
  
      default:
        REXGPU_INFO("Unimplemented GPU OPCODE: 0x{:02X}\t\tCOUNT: {}\n", opcode, count);
@@ -2202,7 +2211,7 @@ index a744375..1ef6138 100644
        break;
    }
  
-@@ -913,9 +1316,15 @@ bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader, uint32
+@@ -913,9 +1325,15 @@ bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader, uint32
  bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader, uint32_t packet,
                                                      uint32_t count) {
    SCOPE_profile_cpu_f("gpu");
@@ -2218,7 +2227,7 @@ index a744375..1ef6138 100644
    for (int n = 0; n < 6; n++) {
      if (cpu_mask & (1 << n)) {
        if (graphics_system_) {
-@@ -958,6 +1367,263 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
+@@ -958,6 +1376,285 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
    uint32_t frontbuffer_height = reader->ReadAndSwap<uint32_t>();
    reader->AdvanceRead((count - 4) * sizeof(uint32_t));
  
@@ -2254,6 +2263,27 @@ index a744375..1ef6138 100644
 +    uint64_t cur_io_reads = g_port_perf_io_reads.load(std::memory_order_relaxed);
 +    uint64_t cur_io_bytes = g_port_perf_io_read_bytes.load(std::memory_order_relaxed);
 +    const PortUpFrame port_up_frame = PortUpFrameDeltas();  // T-008: once per frame
++    // T-012: vblank phase of this CP swap; 4+-vblank frames get a line (12 per window).
++    {
++      const PortVblFrame port_vbl = PortVblCpSwap(PortNowNs());
++      static uint64_t port_wfn_last = 0;
++      static uint32_t port_vbl_lines = 0;
++      const uint64_t port_wfn_cur = g_port_perf_bs_wait_fences_ns.load(std::memory_order_relaxed);
++      // The window block resets the counter with exchange(0): then the delta is the new value.
++      const uint64_t port_wfn_d =
++          port_wfn_cur >= port_wfn_last ? port_wfn_cur - port_wfn_last : port_wfn_cur;
++      port_wfn_last = port_wfn_cur;
++      if (swap_count == 1) port_vbl_lines = 0;
++      if (port_vbl.n_vbl >= 4 && total_swap_count > 1 && port_vbl_lines < 12) {
++        ++port_vbl_lines;
++        REXGPU_INFO(
++            "[port-vbl-frame] frame={} dt={:.1f}ms n_vbl={} cp_ph={:.1f}ms guest_ph={:.1f}ms "
++            "cp_lag={:.1f}ms max_int={:.1f}ms catchup={} isr_wait_max={:.2f}ms wfn={:.1f}ms",
++            total_swap_count, dt_ms, port_vbl.n_vbl, port_vbl.cp_phase_ms, port_vbl.guest_phase_ms,
++            port_vbl.cp_lag_ms, port_vbl.max_int_ms, port_vbl.catch_up, port_vbl.isr_wait_max_ms,
++            port_wfn_d / 1000000.0);
++      }
++    }
 +    if (dt_ms > 67.0f && total_swap_count > 1) {
 +      REXGPU_INFO(
 +          "[port-spike] frame={} dt={:.1f}ms draws={} pso_new={} interp={} susp={} io_reads={}({}KB)"
@@ -2389,6 +2419,7 @@ index a744375..1ef6138 100644
 +        PortPerfLogUploads(f_count);     // T-008
 +        PortLockLogWindow(f_count);      // T-009
 +        PortVfsLogWindow(f_count);       // T-010
++        PortVblLogWindow(f_count);       // T-012
 +#if defined(__linux__) || defined(__ANDROID__)
 +        LogSystemSampler(window_sec);
 +#endif
@@ -2482,7 +2513,7 @@ index a744375..1ef6138 100644
    IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
  
    ++counter_;
-@@ -989,6 +1655,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -989,6 +1686,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
  
    bool is_memory = (wait_info & 0x10) != 0;
  
@@ -2494,7 +2525,7 @@ index a744375..1ef6138 100644
    bool matched = false;
    do {
      uint32_t value = 0;
-@@ -1030,15 +1701,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1030,15 +1732,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
          break;
      }
      if (!matched) {
@@ -2516,7 +2547,7 @@ index a744375..1ef6138 100644
          rex::thread::SyncMemory();
          ReturnFromWait();
  
-@@ -1052,6 +1723,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1052,6 +1754,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
      }
    } while (!matched);
  
@@ -2534,7 +2565,7 @@ index a744375..1ef6138 100644
    return true;
  }
  
-@@ -1291,82 +1973,86 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
+@@ -1291,82 +2004,86 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
    // when true, render conditionally based on query result
    // uint32_t viz_use = viz_query_condition & 0x100;
  
@@ -2611,10 +2642,7 @@ index a744375..1ef6138 100644
 -    } break;
 -  }
 +  reg::VGT_DRAW_INITIATOR vgt_draw_initiator;
- 
--  // Skip to the next command, for example, if there are immediate indexes that
--  // we don't support yet.
--  reader->AdvanceRead(count_remaining * sizeof(uint32_t));
++
 +  {
 +    ScopedPerfTimer timer_setup(g_port_perf_draw_setup_ns);
 +    assert_not_zero(count_remaining);
@@ -2685,7 +2713,10 @@ index a744375..1ef6138 100644
 +        assert_unhandled_case(vgt_draw_initiator.source_select);
 +      } break;
 +    }
-+
+ 
+-  // Skip to the next command, for example, if there are immediate indexes that
+-  // we don't support yet.
+-  reader->AdvanceRead(count_remaining * sizeof(uint32_t));
 +    // Skip to the next command, for example, if there are immediate indexes that
 +    // we don't support yet.
 +    reader->AdvanceRead(count_remaining * sizeof(uint32_t));
@@ -2694,10 +2725,41 @@ index a744375..1ef6138 100644
    if (draw_succeeded) {
      auto viz_query = register_file_->Get<reg::PA_SC_VIZ_QUERY>();
 diff --git a/src/graphics/graphics_system.cpp b/src/graphics/graphics_system.cpp
-index 8f2fcb0..0f42eb7 100644
+index 8f2fcb0..3fd4503 100644
 --- a/src/graphics/graphics_system.cpp
 +++ b/src/graphics/graphics_system.cpp
-@@ -166,6 +166,19 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
+@@ -13,6 +13,7 @@
+ 
+ #include <algorithm>
+ #include <cctype>
++#include <chrono>
+ #include <cstdint>
+ #include <functional>
+ #include <memory>
+@@ -60,6 +61,15 @@ rex::graphics::CommandProcessor::SwapPostEffect ParseSwapPostEffect(
+ 
+ namespace rex::graphics {
+ 
++// T-012 (H-PC1c), defined in librexruntime (src/system/port_vblank_stats.cpp).
++void PortVblMark(uint64_t now_ns, bool catch_up);
++void PortVblRegRead(uint32_t reg);
++static inline uint64_t PortVblSteadyNs() {
++  return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                      std::chrono::steady_clock::now().time_since_epoch())
++                      .count());
++}
++
+ // Nvidia Optimus/AMD PowerXpress support.
+ // These exports force the process to trigger the discrete GPU in multi-GPU
+ // systems.
+@@ -162,10 +172,26 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
+           uint64_t current_time = chrono::Clock::QueryGuestTickCount();
+           uint64_t interval_ticks =
+               REXCVAR_GET(vsync) ? vsync_interval_ticks : no_vsync_interval_ticks;
++          bool port_fired_this_pass = false;  // T-012
+           while (current_time - last_frame_time >= interval_ticks) {
++            PortVblMark(PortVblSteadyNs(), port_fired_this_pass);  // T-012
++            port_fired_this_pass = true;
              MarkVblank();
              last_frame_time += interval_ticks;
            }
@@ -2717,7 +2779,7 @@ index 8f2fcb0..0f42eb7 100644
            rex::thread::Sleep(std::chrono::milliseconds(1));
          }
          return 0;
-@@ -233,6 +246,8 @@ uint32_t GraphicsSystem::ReadRegister(uint32_t addr) {
+@@ -233,16 +259,20 @@ uint32_t GraphicsSystem::ReadRegister(uint32_t addr) {
    uint32_t r = (addr & 0xFFFF) / 4;
  
    switch (r) {
@@ -2726,7 +2788,19 @@ index 8f2fcb0..0f42eb7 100644
      case 0x0F00:  // RB_EDRAM_TIMING
        return 0x08100748;
      case 0x0F01:  // RB_BC_CONTROL
-@@ -298,6 +313,15 @@ void GraphicsSystem::DispatchInterruptCallback(uint32_t source, uint32_t cpu) {
+       return 0x0000200E;
+     case 0x194C: {  // R500_D1MODE_V_COUNTER
++      PortVblRegRead(0x194C);  // T-012
+       system::X_VIDEO_MODE video_mode;
+       kernel::xboxkrnl::VdQueryVideoMode(&video_mode);
+       return std::min(uint32_t(video_mode.display_height), uint32_t(0x0FFF));
+     }
+     case 0x1951:    // interrupt status
++      PortVblRegRead(0x1951);  // T-012
+       return 1;     // vblank
+     case 0x1961: {  // AVIVO_D1MODE_VIEWPORT_SIZE
+       // Maximum [width(0x0FFF), height(0x0FFF)].
+@@ -298,6 +328,15 @@ void GraphicsSystem::DispatchInterruptCallback(uint32_t source, uint32_t cpu) {
    if (!interrupt_callback_) {
      return;
    }
@@ -2742,7 +2816,7 @@ index 8f2fcb0..0f42eb7 100644
  
    auto thread = system::XThread::GetCurrentThread();
    assert_not_null(thread);
-@@ -314,6 +338,7 @@ void GraphicsSystem::DispatchInterruptCallback(uint32_t source, uint32_t cpu) {
+@@ -314,6 +353,7 @@ void GraphicsSystem::DispatchInterruptCallback(uint32_t source, uint32_t cpu) {
    uint64_t args[] = {source, interrupt_callback_data_};
    function_dispatcher_->ExecuteInterrupt(thread->thread_state(), interrupt_callback_, args,
                                           rex::countof(args));
@@ -8164,23 +8238,45 @@ index 57fd161..00d6275 100644
 -REX_EXPORT(__imp__KfRaiseIrql, rex::kernel::xboxkrnl::KfRaiseIrql_entry)
 +REX_EXPORT(__imp__KfRaiseIrql, rex::kernel::xboxkrnl::KfRaiseIrql_entry)
 \ No newline at end of file
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_video.cpp b/src/kernel/xboxkrnl/xboxkrnl_video.cpp
+index 1254710..5110ee8 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_video.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_video.cpp
+@@ -33,6 +33,8 @@
+ #include <rex/system/xtypes.h>
+ #include <rex/ui/flags.h>
+ 
++#include "../../system/port_vblank_stats.h"  // T-012
++
+ namespace {
+ // Display gamma type: 0 - linear, 1 - sRGB (CRT), 2 - BT.709 (HDTV), 3 - power
+ constexpr uint32_t kDisplayGammaType = 2;
+@@ -445,6 +447,7 @@ void VdSwap_entry(mapped_void buffer_ptr,      // ptr into primary ringbuffer
+                   mapped_u32 frontbuffer_ptr,  // ptr to frontbuffer address
+                   mapped_u32 texture_format_ptr, mapped_u32 color_space_ptr, mapped_u32 width,
+                   mapped_u32 height) {
++  rex::graphics::PortVblGuestSwap(rex::graphics::PortVblNowNs());  // T-012
+   // All of these parameters are REQUIRED.
+   assert(buffer_ptr);
+   assert(fetch_ptr);
 diff --git a/src/system/CMakeLists.txt b/src/system/CMakeLists.txt
-index fc46d86..f6ccfd4 100644
+index fc46d86..70abf34 100644
 --- a/src/system/CMakeLists.txt
 +++ b/src/system/CMakeLists.txt
-@@ -10,6 +10,7 @@ set(REXSYSTEM_SOURCES
+@@ -10,6 +10,8 @@ set(REXSYSTEM_SOURCES
      xthread.cpp
      xevent.cpp
      xfile.cpp
 +    port_lock_stats.cpp
++    port_vblank_stats.cpp
      xmutant.cpp
      xsemaphore.cpp
      xtimer.cpp
 diff --git a/src/system/function_dispatcher.cpp b/src/system/function_dispatcher.cpp
-index bd43109..8104c66 100644
+index bd43109..7785637 100644
 --- a/src/system/function_dispatcher.cpp
 +++ b/src/system/function_dispatcher.cpp
-@@ -13,12 +13,15 @@
+@@ -13,16 +13,21 @@
   *              role as a function dispatch table rather than a CPU emulator.
   */
  
@@ -8196,7 +8292,13 @@ index bd43109..8104c66 100644
  #include <rex/runtime.h>
  #include <rex/system/function_dispatcher.h>
  #include <rex/system/thread_state.h>
-@@ -32,11 +35,674 @@ FunctionDispatcher* GetBoundFunctionDispatcher() {
+ 
++#include "port_vblank_stats.h"  // T-012
++
+ namespace rex::runtime {
+ 
+ namespace {
+@@ -32,11 +37,674 @@ FunctionDispatcher* GetBoundFunctionDispatcher() {
    return runtime ? runtime->function_dispatcher() : nullptr;
  }
  
@@ -8874,6 +8976,29 @@ index bd43109..8104c66 100644
  }
  
  PPCFunc* ResolveIndirectFunction(uint32_t guest_address) {
+@@ -144,8 +812,21 @@ uint64_t FunctionDispatcher::ExecuteInterrupt(ThreadState* thread_state, uint32_
+   SCOPE_profile_cpu_f("cpu");
+   PROFILE_INTERRUPT_DISPATCHED();
+ 
++  // T-012 (H-PC1c): time the whole dispatch and the contended lock wait only.
++  struct PortIsrTimer {
++    uint32_t source;
++    uint64_t t0;
++    uint64_t wait_ns = 0;
++    ~PortIsrTimer() { rex::graphics::PortVblIsr(source, wait_ns, rex::graphics::PortVblNowNs() - t0); }
++  } port_isr{arg_count > 0 ? uint32_t(args[0]) : 0u, rex::graphics::PortVblNowNs()};
++
+   // Hold the global lock during interrupt dispatch.
+-  auto global_lock = global_critical_region_.Acquire();
++  auto global_lock = global_critical_region_.TryAcquire();
++  if (!global_lock.owns_lock()) {
++    const uint64_t port_l0 = rex::graphics::PortVblNowNs();
++    global_lock.lock();
++    port_isr.wait_ns = rex::graphics::PortVblNowNs() - port_l0;
++  }
+ 
+   auto* ctx = thread_state->context();
+   assert_true(arg_count <= 5);
 diff --git a/src/system/gpu_plugin_loader.cpp b/src/system/gpu_plugin_loader.cpp
 index 754fa13..a64d4ef 100644
 --- a/src/system/gpu_plugin_loader.cpp
@@ -9092,6 +9217,263 @@ index 0000000..ea0ffcb
 +
 +// Window line [port-lock]; called from librexgpu-xenos's [port-perf] window.
 +void PortLockLogWindow(float f_count);
++
++}  // namespace rex::graphics
+diff --git a/src/system/port_vblank_stats.cpp b/src/system/port_vblank_stats.cpp
+new file mode 100644
+index 0000000..50b0e27
+--- /dev/null
++++ b/src/system/port_vblank_stats.cpp
+@@ -0,0 +1,212 @@
++/**
++ * T-012 (H-PC1c): vblank-relative timing of guest VdSwap, CP swap and the
++ * vblank interrupt. Instrumentation only.
++ */
++#include "port_vblank_stats.h"
++
++#include <atomic>
++
++#include <rex/logging.h>
++
++namespace rex::graphics {
++
++namespace {
++using A64 = std::atomic<uint64_t>;
++inline void Add(A64& a, uint64_t v) { a.fetch_add(v, std::memory_order_relaxed); }
++inline uint64_t Ld(const A64& a) { return a.load(std::memory_order_relaxed); }
++inline uint64_t Xc(A64& a) { return a.exchange(0, std::memory_order_relaxed); }
++inline void Max(A64& a, uint64_t v) {
++  uint64_t prev = a.load(std::memory_order_relaxed);
++  while (v > prev && !a.compare_exchange_weak(prev, v, std::memory_order_relaxed)) {
++  }
++}
++
++// Vblank ring (written by the vsync thread only).
++constexpr uint32_t kVblRing = 16;
++A64 s_vbl_time[kVblRing];
++A64 s_vbl_count{0};
++uint64_t s_vbl_prev_ns = 0;  // vsync thread only
++
++// Since the previous CP swap (reset by PortVblCpSwap).
++A64 s_f_max_int_ns{0}, s_f_catch_up{0}, s_f_isr0_wait_max_ns{0};
++
++// Window counters.
++A64 s_w_int_min_ns{~0ull}, s_w_int_max_ns{0}, s_w_int_sum_ns{0}, s_w_int_n{0};
++A64 s_w_late18{0}, s_w_catch_up{0}, s_w_vbl{0};
++A64 s_w_isr_n[2], s_w_isr_wait_ns[2], s_w_isr_wait_max_ns[2], s_w_isr_wait_2ms[2],
++    s_w_isr_tot_max_ns[2];
++A64 s_w_frames[4];               // n_vbl <=2 / 3 / 4 / 5+
++A64 s_w_ph_cp_b[2][5], s_w_ph_g_b[2][5];  // [3 or 4 vbl][bucket]
++A64 s_w_ph_cp_sum_us[2], s_w_ph_g_sum_us[2], s_w_ph_g_n[2], s_w_lag_sum_us[2], s_w_lag_n[2];
++A64 s_w_reg_vcounter{0}, s_w_reg_intstat{0};
++
++// Guest VdSwap ring.
++constexpr uint32_t kSwapRing = 8;
++A64 s_gswap_time[kSwapRing], s_gswap_phase_ns[kSwapRing];
++A64 s_gswap_count{0};
++uint64_t s_cp_swap_count = 0;  // CP thread only
++uint64_t s_cp_prev_vbl = 0;    // CP thread only
++
++inline uint64_t LatestVblNs(uint64_t* count_out = nullptr) {
++  uint64_t c = s_vbl_count.load(std::memory_order_acquire);
++  if (count_out) *count_out = c;
++  return c ? Ld(s_vbl_time[(c - 1) % kVblRing]) : 0;
++}
++
++inline uint32_t Bucket(uint64_t ns) {
++  if (ns < 2000000ull) return 0;
++  if (ns < 5000000ull) return 1;
++  if (ns < 10000000ull) return 2;
++  if (ns < 17000000ull) return 3;
++  return 4;
++}
++}  // namespace
++
++void PortVblMark(uint64_t now_ns, bool catch_up) {
++  uint64_t c = Ld(s_vbl_count);
++  s_vbl_time[c % kVblRing].store(now_ns, std::memory_order_relaxed);
++  s_vbl_count.store(c + 1, std::memory_order_release);
++  Add(s_w_vbl, 1);
++  if (catch_up) {
++    Add(s_w_catch_up, 1);
++    Add(s_f_catch_up, 1);
++  }
++  if (s_vbl_prev_ns && now_ns >= s_vbl_prev_ns) {
++    uint64_t d = now_ns - s_vbl_prev_ns;
++    Add(s_w_int_sum_ns, d);
++    Add(s_w_int_n, 1);
++    Max(s_w_int_max_ns, d);
++    Max(s_f_max_int_ns, d);
++    uint64_t prev = s_w_int_min_ns.load(std::memory_order_relaxed);
++    while (d < prev && !s_w_int_min_ns.compare_exchange_weak(prev, d, std::memory_order_relaxed)) {
++    }
++    if (d > 18000000ull) Add(s_w_late18, 1);
++  }
++  s_vbl_prev_ns = now_ns;
++}
++
++void PortVblIsr(uint32_t source, uint64_t lock_wait_ns, uint64_t total_ns) {
++  uint32_t s = source == 0 ? 0 : 1;
++  Add(s_w_isr_n[s], 1);
++  Add(s_w_isr_wait_ns[s], lock_wait_ns);
++  Max(s_w_isr_wait_max_ns[s], lock_wait_ns);
++  if (lock_wait_ns > 2000000ull) Add(s_w_isr_wait_2ms[s], 1);
++  Max(s_w_isr_tot_max_ns[s], total_ns);
++  if (s == 0) Max(s_f_isr0_wait_max_ns, lock_wait_ns);
++}
++
++void PortVblGuestSwap(uint64_t now_ns) {
++  uint64_t vbl = LatestVblNs();
++  uint64_t c = s_gswap_count.fetch_add(1, std::memory_order_relaxed);
++  s_gswap_time[c % kSwapRing].store(now_ns, std::memory_order_relaxed);
++  s_gswap_phase_ns[c % kSwapRing].store(vbl && now_ns >= vbl ? now_ns - vbl : ~0ull,
++                                        std::memory_order_relaxed);
++}
++
++PortVblFrame PortVblCpSwap(uint64_t now_ns) {
++  PortVblFrame f{};
++  uint64_t vcount = 0;
++  uint64_t vbl = LatestVblNs(&vcount);
++  f.n_vbl = uint32_t(vcount - s_cp_prev_vbl);
++  s_cp_prev_vbl = vcount;
++  uint64_t cp_ph = vbl && now_ns >= vbl ? now_ns - vbl : 0;
++  f.cp_phase_ms = float(cp_ph / 1000000.0);
++  f.max_int_ms = float(Xc(s_f_max_int_ns) / 1000000.0);
++  f.catch_up = uint32_t(Xc(s_f_catch_up));
++  f.isr_wait_max_ms = float(Xc(s_f_isr0_wait_max_ns) / 1000000.0);
++
++  // Pair CP swap #N with guest VdSwap #N.
++  uint64_t n = s_cp_swap_count++;
++  uint64_t gcount = Ld(s_gswap_count);
++  uint64_t g_ph = ~0ull;
++  f.guest_phase_ms = -1.0f;
++  f.cp_lag_ms = -1.0f;
++  if (n < gcount && gcount - n <= kSwapRing) {
++    uint64_t gt = Ld(s_gswap_time[n % kSwapRing]);
++    g_ph = Ld(s_gswap_phase_ns[n % kSwapRing]);
++    if (now_ns >= gt) f.cp_lag_ms = float((now_ns - gt) / 1000000.0);
++    if (g_ph != ~0ull) f.guest_phase_ms = float(g_ph / 1000000.0);
++  } else if (n >= gcount || gcount - n > kSwapRing) {
++    // Out of step (guest swaps not seen, or ring overrun): resync.
++    s_cp_swap_count = gcount;
++  }
++
++  uint32_t fb = f.n_vbl <= 2 ? 0 : f.n_vbl == 3 ? 1 : f.n_vbl == 4 ? 2 : 3;
++  Add(s_w_frames[fb], 1);
++  if (f.n_vbl == 3 || f.n_vbl == 4) {
++    uint32_t k = f.n_vbl - 3;
++    Add(s_w_ph_cp_b[k][Bucket(cp_ph)], 1);
++    Add(s_w_ph_cp_sum_us[k], cp_ph / 1000);
++    if (g_ph != ~0ull) {
++      Add(s_w_ph_g_b[k][Bucket(g_ph)], 1);
++      Add(s_w_ph_g_sum_us[k], g_ph / 1000);
++      Add(s_w_ph_g_n[k], 1);
++    }
++    if (f.cp_lag_ms >= 0.0f) {
++      Add(s_w_lag_sum_us[k], uint64_t(f.cp_lag_ms * 1000.0f));
++      Add(s_w_lag_n[k], 1);
++    }
++  }
++  return f;
++}
++
++void PortVblRegRead(uint32_t reg) {
++  if (reg == 0x194C) {
++    Add(s_w_reg_vcounter, 1);
++  } else if (reg == 0x1951) {
++    Add(s_w_reg_intstat, 1);
++  }
++}
++
++void PortVblLogWindow(float f_count) {
++  float fc = f_count > 0.0f ? f_count : 1.0f;
++  auto ms = [](uint64_t ns) { return float(ns / 1000000.0); };
++  uint64_t vbl = Xc(s_w_vbl), int_n = Xc(s_w_int_n), int_sum = Xc(s_w_int_sum_ns),
++           int_max = Xc(s_w_int_max_ns),
++           int_min = s_w_int_min_ns.exchange(~0ull, std::memory_order_relaxed),
++           late18 = Xc(s_w_late18), catch_up = Xc(s_w_catch_up);
++  uint64_t isr_n[2], isr_w[2], isr_wmax[2], isr_w2[2], isr_tmax[2];
++  for (int s = 0; s < 2; ++s) {
++    isr_n[s] = Xc(s_w_isr_n[s]);
++    isr_w[s] = Xc(s_w_isr_wait_ns[s]);
++    isr_wmax[s] = Xc(s_w_isr_wait_max_ns[s]);
++    isr_w2[s] = Xc(s_w_isr_wait_2ms[s]);
++    isr_tmax[s] = Xc(s_w_isr_tot_max_ns[s]);
++  }
++  uint64_t fr[4];
++  for (int i = 0; i < 4; ++i) fr[i] = Xc(s_w_frames[i]);
++  uint64_t cb[2][5], gb[2][5], cps[2], gs[2], gn[2], ls[2], ln[2], cn[2];
++  for (int k = 0; k < 2; ++k) {
++    cn[k] = 0;
++    for (int b = 0; b < 5; ++b) {
++      cb[k][b] = Xc(s_w_ph_cp_b[k][b]);
++      gb[k][b] = Xc(s_w_ph_g_b[k][b]);
++      cn[k] += cb[k][b];
++    }
++    cps[k] = Xc(s_w_ph_cp_sum_us[k]);
++    gs[k] = Xc(s_w_ph_g_sum_us[k]);
++    gn[k] = Xc(s_w_ph_g_n[k]);
++    ls[k] = Xc(s_w_lag_sum_us[k]);
++    ln[k] = Xc(s_w_lag_n[k]);
++  }
++  uint64_t rv = Xc(s_w_reg_vcounter), ri = Xc(s_w_reg_intstat);
++  if (f_count <= 0.0f) return;
++  auto avg_us = [](uint64_t sum, uint64_t n) { return n ? float(sum / 1000.0 / n) : -1.0f; };
++  REXLOG_INFO(
++      "[port-vbl] vbl=#{:.2f}/f int={:.2f}/{:.2f}/{:.2f}ms(min/avg/max) late18#{} catchup#{} | "
++      "isr0=#{:.2f}/f wait={:.2f}ms/f max={:.2f} >2ms#{} tot_max={:.2f} | "
++      "isr1=#{:.2f}/f wait_max={:.2f} >2ms#{} | frames n<=2/3/4/5+={}/{}/{}/{} | "
++      "ph3 cp={:.1f}ms[{}/{}/{}/{}/{}] guest={:.1f}ms[{}/{}/{}/{}/{}] | "
++      "ph4 cp={:.1f}ms[{}/{}/{}/{}/{}] guest={:.1f}ms[{}/{}/{}/{}/{}] | lag3={:.1f} lag4={:.1f} | "
++      "regs v_counter={:.1f}/f int_status={:.1f}/f",
++      vbl / fc, int_min == ~0ull ? 0.0f : ms(int_min), int_n ? ms(int_sum) / int_n : 0.0f,
++      ms(int_max), late18, catch_up, isr_n[0] / fc, ms(isr_w[0]) / fc, ms(isr_wmax[0]), isr_w2[0],
++      ms(isr_tmax[0]), isr_n[1] / fc, ms(isr_wmax[1]), isr_w2[1], fr[0], fr[1], fr[2], fr[3],
++      avg_us(cps[0], cn[0]), cb[0][0], cb[0][1], cb[0][2], cb[0][3], cb[0][4],
++      avg_us(gs[0], gn[0]), gb[0][0], gb[0][1], gb[0][2], gb[0][3], gb[0][4],
++      avg_us(cps[1], cn[1]), cb[1][0], cb[1][1], cb[1][2], cb[1][3], cb[1][4],
++      avg_us(gs[1], gn[1]), gb[1][0], gb[1][1], gb[1][2], gb[1][3], gb[1][4], avg_us(ls[0], ln[0]),
++      avg_us(ls[1], ln[1]), rv / fc, ri / fc);
++}
++
++}  // namespace rex::graphics
+diff --git a/src/system/port_vblank_stats.h b/src/system/port_vblank_stats.h
+new file mode 100644
+index 0000000..bf8d433
+--- /dev/null
++++ b/src/system/port_vblank_stats.h
+@@ -0,0 +1,33 @@
++/**
++ * T-012 (H-PC1c): vblank-relative timing of guest VdSwap, CP swap and the
++ * vblank interrupt. Private to librexruntime (src/, not include/).
++ * librexgpu-xenos forward-declares the functions it calls. Instrumentation only.
++ */
++#pragma once
++
++#include <chrono>
++#include <cstdint>
++
++namespace rex::graphics {
++
++inline uint64_t PortVblNowNs() {
++  return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                      std::chrono::steady_clock::now().time_since_epoch())
++                      .count());
++}
++
++struct PortVblFrame {
++  uint32_t n_vbl;
++  float cp_phase_ms, guest_phase_ms, cp_lag_ms, max_int_ms;
++  uint32_t catch_up;
++  float isr_wait_max_ms;
++};
++
++void PortVblMark(uint64_t now_ns, bool catch_up);
++void PortVblIsr(uint32_t source, uint64_t lock_wait_ns, uint64_t total_ns);
++void PortVblGuestSwap(uint64_t now_ns);
++PortVblFrame PortVblCpSwap(uint64_t now_ns);
++void PortVblRegRead(uint32_t reg);
++void PortVblLogWindow(float f_count);
 +
 +}  // namespace rex::graphics
 diff --git a/src/system/runtime.cpp b/src/system/runtime.cpp
