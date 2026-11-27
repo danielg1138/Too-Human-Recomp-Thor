@@ -5,7 +5,7 @@
 **Deployed build:** Android jniLibs and the installed APK match SDK commit `33f5b4e` (tag `run-103v`). It still carries the T-008/T-009 counters (~2–3 ms CP/frame in idle), so remove them before using it as a performance baseline.
 
 ## Where we are
-Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a matches Run 102):
+Every 3D benchmark segment on the Thor is still **GPU-span-limited**. Latest numbers, Run 103v Arm A (T-010 on): bridge idle p50 50.0 ms, gpu 48.1, CP busy 28.3–28.7, histogram 9/87/4 %; combat p50 66.5 ms, gpu 60.6, 0 frames > 100 ms; no lock-bound frames anywhere. Older table (Run 103a, matches Run 102):
 | Segment | draws/f | Frame p50 | GPU span | CP busy (excl. waits) | Presents/s vs guest frames/s |
 |---|---|---|---|---|---|
 | 0.1a opening cutscene | ~1,900 | 50.2 ms | 51.5 ms | 16.5–20.5 ms | 9.9 vs 19.8 |
@@ -29,7 +29,7 @@ Every 3D benchmark segment on the Thor is still **GPU-span-limited** (Run 103a m
 - 30 FPS needs GPU ≤30 ms: −18 ms idle, −30 to −34 ms combat. H-PR1 has to be fixed for any GPU win to reach the screen.
 
 ## Next step
-1. **Done (Run 103v):** H-VFS1 fix. Small follow-up card: remove (or gate behind a cvar) the T-008/T-009 per-call counters, so the deployed build is a clean baseline (Run 103u: ~2–3 ms CP/frame in idle).
+1. **Card T-011 written, awaiting user OK** (`tasks/active/T-011-gate-lock-upload-telemetry.md`, Run 103w, tag `R103w-telemoff`): compile out the T-008/T-009 per-call counters behind `PORT_UPLOAD_TELEMETRY` / `PORT_LOCK_TELEMETRY` (default 0); keep the contended-only `lockw` timer and `[port-spike]` format. Expected gain is small (Hypothesis ≤ 1 ms CP: Run 103v idle busy 28.3–28.7 vs Run 103s 27.9); the point is a clean baseline. Short run: bridge idle ~60 s + combat.
 2. H-PC1c card (vblank-relative timing of VdSwap / GPU completion) for the idle hitch. Then (d) `xfer` breakdown. After that, 105 (`xfer`) / 106 (render passes, start with `shm_up`) for GPU margin; 30 FPS needs GPU ≤ 30 ms (−18 ms idle, −32 ms combat).
 2b. **Later, own run (user decision 2026-11-23, not bundled with the H-VFS1 fix): thermal measurement.** Add GPU load and GPU clock to `[port-perf-sys]` (first check whether the app can read the Adreno sysfs nodes on the Thor), and define a fixed thermal test (for example 5 min bridge idle from a cool start), because temperature varies ~10 °C between runs at the same load (idle 63–67 °C in Run 103r vs 72–78 °C in Run 103s). Hypothesis (not measured): heat is mostly the GPU busy ~48 of every 50 ms, plus the CP's `WAIT_REG_MEM` spin (CP thread 74–82% CPU vs ~28 ms of real work per frame; fix = M2c event wait). The user's priority list puts thermals above visual fidelity.
 3. Persisted `VkPipelineCache` (boot/first-use stutter) deferred to Run 107 as its own run; needs a pipeline-creation counter first (Rule 2).
@@ -46,4 +46,6 @@ _Delete each item once a RUN_LOG entry or card covers it._
 - **Code fact:** `WAIT_REG_MEM` spins on `sched_yield` (~18,700 iterations, ~10 ms per frame in 3D), so CP thread CPU% cannot separate work from waiting. A candidate for M2c (event wait) once it matters.
 - **Code fact (2026-11-22, for the H-UP1a card):** the generated game code takes `global_critical_region` itself. `toohuman_pch.h:348-366` defines `REX_ENTER_GLOBAL_LOCK` / `REX_LEAVE_GLOBAL_LOCK` / `REX_CHECK_GLOBAL_LOCK`, which call `global_critical_region::mutex()` (out-of-line, `src/core/mutex.cpp:16`) and then `.lock()` / `.unlock()` inline, and they are used in 92 of the 479 generated files. So a lock holder can be game code, and game-side hold times can't be timed inside game code (no generated-code or header edits). Hypothesis: these macros are the translated PowerPC interrupt-disable sections.
 - **Confirmed (2026-11-23, Run 103v):** `adb shell am start … --es args '…'` is ignored. `SDLActivity.getArguments()` reads a string array (`getStringArrayExtra`), so the game uses its built-in defaults plus `/sdcard/toohuman/user/toohuman.toml`. To set a cvar for one run, add it to the device `toohuman.toml` and restore the file afterwards (or use `--esa args a,b,…` and repeat all four defaults). `.clinerules/20-build-deploy.md` is updated.
+- **Save hygiene (since Run 103v):** the game rewrites all four save files when the bridge loads. Before a run, check the device save md5 against `docs/history/save_backups/2026-11-23_thor_pre_run103v/` (SaveGame0 `193a7ae9…`, UserProfile `21d7df65…`); after the run, restore it with `adb push docs/history/save_backups/2026-11-23_thor_pre_run103v/B13EBABEBABEBABE /sdcard/toohuman/user/`.
+- **Lid sensor slept the Thor again (Run 103v, 00:38:37, `reason=lid_switch`).** Check `adb logcat -d | grep SW_LID` when a run dies quietly.
 - **Tooling:** read Thor logs only through `scripts/android/thor_log.py` (`pull`, `digest --all --from/--to`, `window`, `grep`).
