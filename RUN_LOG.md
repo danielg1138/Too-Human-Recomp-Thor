@@ -43,6 +43,7 @@ Every run strictly adheres to:
 | **103u** | Instrumentation + profiler (`R103u-lockhold`, SDK `9fe5a95`, T-009): lock hold timers (`[port-lock]`, `[port-lock-hold]`), contended-only CP lock timer, simpleperf on/off-CPU captures over the menu stutter and combat | `toohuman_024.log`, `run103u_perf_{menu,combat}.data`: attract → menu (Start ~23:50:50), `0.1b` idle (4,305 d/f), `0.1c` combat | `0.1b` 50.0 ms (gpu 48.3), idle 67 ms frames 9% (overhead still +3.4 ms CP) | **Lock holder found:** `VirtualFileSystem::ResolvePath` holds the global lock while `HostPathDevice::ResolvePath` lists host directories (`getdents64`) for missing files, called from the game's `NtQueryFullAttributesFile`. Menu: 70.7% of 20 s on one game thread; CP blocked in `recursive_mutex::lock` 55% of the same 20 s. Timed library sites never held > 28 ms | **H-UP1a confirmed for the menu (profiler + code)**, majority of combat waits (~2.4 of 3.0 s). Next: fix card for the uncached missing-file lookup. Overhead check failed again (milder). |
 | **103v** | Performance fix (`R103v-vfscache`, SDK `33f5b4e`, T-010): mtime-checked directory-listing cache for VFS misses, cvar `vfs_dir_listing_cache`, `[port-vfs]` counters | `toohuman_026.log` (Arm A, cache on): attract → menu (Start ~00:44:00) → `0.1b` Bridge Idle (4,305 d/f) → `0.1c` Bridge Combat (4,470–4,980 d/f); `toohuman_028.log` (Arm B, cache off): attract → menu (Start ~00:54:00) | `0.1b` 50.0 ms (gpu 48.1) · `0.1c` 66.5 ms (gpu 60.6) | **H-VFS1 confirmed (A/B):** the game looks up `.zzz` files that don't exist in the game root; each miss listed the root (145–166 ms under the global lock). Menu after Start: cache off 31 frames > 100 ms (max 1,233 ms), 20 lock-bound (4.6 s); cache on 1 frame > 100 ms (134 ms), 0 lock-bound | **Fixed (menu stutter, combat lock spikes).** Whole Arm A run: 0 frames with `lockw` > 50 ms (Run 103u: 106). Idle 67 ms frames 9% → 4%. Logo chug gone too (A/B). User: "by far the best performance we've seen yet". Combat stays GPU-bound (~61 ms). Saves still write and load. Next: H-PC1c. |
 | **103w** | Instrumentation removal (`R103w-telemoff`, SDK `276c9fb`, T-011): T-008/T-009 per-call counters compiled out (`PORT_UPLOAD_TELEMETRY` / `PORT_LOCK_TELEMETRY` = 0); `lockw`, `[port-spike]`, `[port-vfs]` kept | `toohuman_029.log`: attract → menu (~22:30:00) → `0.1b` Bridge Idle (4,305 d/f, 22:31:08–22:32:03) → `0.1c` Bridge Combat (4,470–4,920 d/f, 22:32:20–22:33:04) → pause | `0.1b` 50.0 ms (gpu 48.4) · `0.1c` 66.0 ms (gpu 59.2) | **No measurable CP change:** idle CP busy median 28.1 ms (IQR 27.7–28.5) vs 28.2 ms (28.1–28.5) in Run 103v Arm A; `prim`/`bind` 1.9/3.8 vs 2.1/4.0; idle histogram 8/87/4 % vs 10/87/3 %. 0 lock-bound frames | **Hypothesis (≤ 1 ms) holds; measured delta ≈ 0.** The counters were already cheap after T-010. Build kept as the clean baseline for H-PC1c. |
+| **103x** | Instrumentation only (`R103x-vblank`, SDK `92a6327`, T-012): vblank interval/catch-up, vblank-interrupt lock wait, guest `VdSwap` and CP swap phase vs the last vblank (`[port-vbl]`, `[port-vbl-frame]`) | `toohuman_030.log`: attract → menu (~22:46) → `0.1b` Bridge Idle (4,305 d/f, 22:47:13–22:49:04, ~110 s) → `0.1c` Bridge Combat (4,470–4,670 d/f, 22:49:20–22:50:01) → pause | `0.1b` 50.0 ms (gpu 48.1), CP busy 28.0 (overhead nil) | **The CP swap always lands 0.1 ms after a vblank (vblank-gated); the guest runs ~84–100 ms (2 frames) ahead.** Idle 4-vblank frames: vblank intervals normal (max 17.8 ms), interrupt lock wait ≤ 0.09 ms, guest phase same as 3-vblank frames. **44 of 69 idle 4-vblank frames end within one frame of a telemetry window print** (chance ≈ 2); the window block runs ~21 ms on the CP thread, ~20 ms of it `LogSystemSampler` (`[port-perf-sys]`) | **H-PC1c: c-a and c-b rejected, c-c holds (CP reaches the vblank gate late).** New **H-PC1d**: most idle 67 ms frames (~2 of every 2 s window) are our own `[port-perf-sys]` sampler on the CP thread. Needs an A/B (next card). |
 
 ---
 
@@ -1252,6 +1253,46 @@ Every run strictly adheres to:
   2. **Clean baseline:** this build (`R103w-telemoff`) is the reference for H-PC1c and later GPU work. Turning the counters back on = rebuild with `-DPORT_UPLOAD_TELEMETRY=1` / `-DPORT_LOCK_TELEMETRY=1`.
   3. Combat stays GPU-span-limited (gpu 59.2 ms, CP busy 35.8 ms; the H-C1 co-bottleneck in combat still holds).
   4. **User observation:** no visual problems or new hitches reported.
+
+---
+
+### Run 103x: Vblank Phase of Guest and CP Swaps (`R103x-vblank`)
+- **Context:** card T-012 (`tasks/done/T-012-vblank-phase-telemetry.md`). Instrumentation only. SDK `92a6327`, on top of the Run 103w baseline. Deployed 2026-11-26 22:42 (jniLibs, install copy and APK libs checked with `cmp`). Save md5 matched the backup before; restored after (md5 matches).
+- **Hypothesis tested:** *H-PC1c*: idle 67 ms frames (4 vblanks instead of 3) come from where the swap lands relative to the emulated vblank. Four outcomes defined in the card: c-a vblank late/bunched, c-b guest late, c-c guest on time but CP reaches the swap late, c-d none.
+- **Run:** `toohuman_030.log`. User (device clock): skipped the intro, Start and menu 22:46, Continue Campaign 22:47, combat 22:49, paused 22:50.
+- **Smoke check:** `[port-build] build_tag=R103x-vblank date=Nov 26 2026 time=22:41:40 up_telem=0`; `[port-vbl]` / `[port-vbl-frame]` print; no `Failed to open` / `VK_ERROR`.
+- **Measurement A, idle window (verbatim, prefix trimmed):**
+  ```text
+  [port-vbl] vbl=#2.93/f int=15.85/16.67/17.67ms(min/avg/max) late18#0 catchup#0 | isr0=#2.93/f wait=0.00ms/f max=0.02 >2ms#0 tot_max=0.26 | isr1=#3.00/f wait_max=0.03 >2ms#0 | frames n<=2/3/4/5+=4/36/1/0 | ph3 cp=0.1ms[36/0/0/0/0] guest=10.0ms[7/3/1/25/0] | ph4 cp=0.1ms[1/0/0/0/0] guest=12.7ms[0/0/0/1/0] | lag3=83.6 lag4=103.7 | regs v_counter=0.0/f int_status=2.9/f
+  [port-vbl-frame] frame=3891 dt=67.3ms n_vbl=4 cp_ph=0.1ms guest_ph=15.8ms cp_lag=101.5ms max_int=17.4ms catchup=0 isr_wait_max=0.00ms wfn=0.0ms
+  [port-spike] frame=3891 dt=67.3ms draws=4305 pso_new=0 interp=158 susp=0 io_reads=0(0KB) | cp_cpu=47.2ms up#=50 up=564KB up_ms=0.0 lockw=2.0ms watch=0.0ms pool=0.0ms conv#=0
+  ```
+  Idle aggregate (56 windows, 22:47:13–22:49:04):
+  | | 3-vblank frames | 4-vblank frames |
+  |---|---|---|
+  | Count | 2,003 | 69 (also 237 frames with ≤ 2) |
+  | CP swap phase after the last vblank | 0.1 ms (1,997 of 2,003 < 2 ms) | 0.1 ms (69 of 69 < 2 ms) |
+  | Guest `VdSwap` phase (window medians) | 11.4 ms; buckets <2/2–5/5–10/10–17/≥17 = 266/93/12/1,619/13 | 11.6 ms; 16/9/1/42/1 |
+  | Guest → CP lag (CP swap #N − guest `VdSwap` #N) | 83.9 ms | 99.8 ms |
+  | Largest vblank interval in the frame (`[port-vbl-frame]`) | — | max 17.8 ms; catch-ups 0 |
+  | Vblank-interrupt lock wait in the frame | — | max 0.09 ms |
+  | Fence wait `wfn` in the frame | window average 11.2 ms/f | 0.0 on 42 of 70, 13–23 ms on 27, 3.8 on 1 |
+  Whole idle: vblank interval max 24.4 ms, 11 intervals > 18 ms, 0 catch-ups, interrupt lock wait max 0.94 ms, 0 > 2 ms. The game reads the interrupt status register ~2.9×/frame and never reads `D1MODE_V_COUNTER`.
+- **Measurement B, timing of 4-vblank frames vs the telemetry window:** in idle, **44 of 69** 4-vblank frames end ≤ 80 ms (one frame) after a `[port-perf]` window print. With one window every ~41 frames, chance gives ~1.7. The gaps between 4-vblank frames are mostly 41–42 frames (2 s). Window block on the CP thread (inside `XE_SWAP`), from the line timestamps: `[port-perf]` → `[port-perf-cp]` median 21 ms (max 27). Nearly all of it is between `[port-vbl]` and `[port-perf-sys]`, i.e. `LogSystemSampler` (median 21 ms, 19–26, n = 56; it reads every `/sys/class/thermal` zone, CPU frequencies and `/proc/self/task/*/stat`):
+  ```text
+  22:48:01.328 [port-vbl] …   22:48:01.348 [port-perf-sys] …   22:48:01.393 [port-vbl-frame] …
+  22:48:05.379 [port-vbl] …   22:48:05.399 [port-perf-sys] …
+  ```
+  Combat: 351 of 684 frames are 4-vblank (GPU-bound, gpu 58–64 ms), so the window effect is lost in the base rate (21 of 237 lines near a window).
+- **Overhead check:** idle CP busy median 28.0 ms (IQR 27.7–28.3) vs 28.1 (27.7–28.5) in Run 103w ✓; histogram ≤34/≤50/≤67 = 10/86/4 % (Run 103w 8/87/4) ✓; p50 50.0, gpu 48.1.
+- **Verdict:**
+  1. **Confirmed (counter): the CP processes every swap 0.1 ms after a vblank.** The swap is vblank-gated on the CP side. A frame takes 4 vblanks when the CP reaches the gate after the 3rd one.
+  2. **c-a rejected for idle:** on 4-vblank frames the vblank interval is normal (max 17.8 ms), there are no catch-ups, and the interrupt waited ≤ 0.09 ms for the global lock.
+  3. **c-b rejected:** the guest is not late. It submits each swap ~84–100 ms (about 2 frames) ahead of the CP, with the same phase distribution on 3- and 4-vblank frames.
+  4. **c-c holds:** the guest is on time and the CP is late. The 4-vblank frames are not GPU waits: on 42 of 70 the CP waited 0 ms on fences, and `cp_cpu` was 39–50 ms on those with a spike line.
+  5. **New hypothesis H-PC1d (strong correlation, not yet causal):** most idle 4-vblank frames (44 of 69, ~1 every 2 s) are caused by our own telemetry. The 2 s window block runs ~21 ms on the CP thread, ~20 ms of it `LogSystemSampler`, and idle has only ~1.5 ms of slack. Measurement to confirm: same-build A/B with the sampler moved off the CP thread (or disabled by a cvar). If it holds, earlier idle 67 ms shares (3–4%) include ~2.4 points of measurement artifact, and the user's "hitch every few seconds" may be partly ours.
+  6. The other ~25 idle 4-vblank frames are unexplained (CP late for other reasons; `wfn` 13–23 ms on 27 of them, so some are fence waits).
+  7. **User observation:** no visual problems or new hitches reported.
 
 ---
 
