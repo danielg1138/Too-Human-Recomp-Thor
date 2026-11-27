@@ -50,6 +50,9 @@ cmake --build sdk/rexglue-sdk/out/build/android-arm64 --target rexruntime rexgpu
 Success = no `error:` lines. Deploy per `.clinerules/20-build-deploy.md`; check `debug.graphics.gpu.profiler.perfetto` = 0 before each arm.
 
 ## Act report
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+- Files changed (reverted after the run, archived as `docs/history/probes/T-022_probe_geometry_pass.patch`): `src/graphics/vulkan/command_processor.cpp` (cvar, target pick in `RecordBegin`, target mark at guest-pass begin, empty scissor / skipped draw in `IssueDraw`, `[port-probe-geo]`), build tag `R103ai-probe-geo`.
+- Build ok; deployed; arms `toohuman_065`–`067`, all FAST.
+- Unexpected: the largest pass's ordinal among main-RT passes shifts between frames, so the probe hit it only in some frames (B ~17%, C ~38% of draws). Menus flickered from a stale target (user report).
+
+## Review
+Partial result in RUN_LOG Run 103ai: cost ∝ draws (n=3), fragment share ~13% (n=1). Needs a rerun with robust targeting, ideally as an in-launch A/B. Code reverted; Thor on `R103af-rpseq`.
