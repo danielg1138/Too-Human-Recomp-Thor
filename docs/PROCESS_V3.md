@@ -77,4 +77,4 @@ Unchanged: Hypothesis vs. Confirmed, same-scene comparisons, Rule 6 hard ABI con
 7. Optional: fix the Mac build (stale PCHs) for quick local logic checks.
 
 ## Status
-- 2026-11-27: document written; rule changes adopted.
+- 2026-11-27: document written; rule changes adopted. Step 1 (adb input test) not started yet: the Thor wasn't connected.
