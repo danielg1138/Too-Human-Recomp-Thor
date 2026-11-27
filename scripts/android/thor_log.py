@@ -69,6 +69,40 @@ def write_summary(path, rows):
     return out
 
 
+
+# Session-drift check (Run 103z-2): slow device sessions burn more process CPU on the same
+# screens. Thresholds from 7 sessions (Runs 103v-103z-2), so a Hypothesis, not a rule.
+SESSION_CHECKS = (  # (label, draws/f lo, hi, value, fast max, slow min)
+    ("menu (2 d/f) proc_cpu", 1, 3, "proc", 132, 138),
+    ("attract (~1,930 d/f) proc_cpu", 1880, 1990, "proc", 158, 164),
+    ("idle (4,305 d/f) cp_idle ms", 4300, 4310, "cp_idle", 12, 15),
+)
+
+
+def session_check(windows):
+    out = []
+    for label, lo, hi, key, fast_max, slow_min in SESSION_CHECKS:
+        vals = []
+        for w in windows:
+            m = re.search(r"draws=\d+\((\d+)/f\)", w["perf"])
+            if not m or not lo <= int(m.group(1)) <= hi:
+                continue
+            if key == "proc":
+                v = re.search(r"proc_cpu=([\d.]+)%", w.get("port-perf-sys", ""))
+            else:
+                v = re.search(r"cp_idle=([\d.]+)ms", w["perf"])
+            if v and float(v.group(1)) > 0:
+                vals.append(float(v.group(1)))
+        if len(vals) < 3:
+            continue
+        med = sorted(vals)[len(vals) // 2]
+        verdict = "FAST" if med <= fast_max else "SLOW" if med >= slow_min else "unclear"
+        out.append("  {:<32} median {:6.1f} over {:>2} windows -> {} (fast <= {}, slow >= {})".format(
+            label, med, len(vals), verdict, fast_max, slow_min))
+    if out:
+        print("\n== session check (SLOW = consider snapshot + reboot before the benchmark)")
+        print("\n".join(out))
+
 def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, t_to=None):
     rows = list(parse(path))
     summary = write_summary(path, rows)
@@ -133,6 +167,7 @@ def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, 
     for w in windows:
         if w["prime"] is None:
             w["prime"] = first_prime
+    session_check(windows)
     recs = []
     for w in windows:
         p = w["perf"]
