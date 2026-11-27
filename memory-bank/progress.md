@@ -5,7 +5,7 @@
 |---|---|
 | M0 measurement foundation (histogram, spike log, GPU validation, per-pass timing, system sampler) | ✅ Done (Run 102 build `M0-telemetry-v2`) |
 | M1 attribution | ✅ Done, re-audited 2026-11-09 |
-| Run 103 instrumentation | 🟡 (a) done: CP split + presenter timers (Run 103a, `run-103`), paint-path timers located H-PR1 (Run 103a-3, `run-103a3`); (e) answered; H-PR1 fixed by T-004 (Run 103p, `run-103p`); H-PR2 confirmed by T-005 (Run 103q, `run-103q`) and fixed by T-006 (Run 103r, `run-103r`); H-PC1/H-PC1b rejected and (b) done by T-007 (Run 103s, `run-103s`); (c) done by T-008 (Run 103t): H-UP1 confirmed; lock holder found by T-009 (Run 103u, `run-103u`): VFS missing-file lookups; H-VFS1 fixed by T-010 (Run 103v, `run-103v`); per-call counters compiled out by T-011 (Run 103w, `run-103w`, clean baseline); H-PC1c measured by T-012 (Run 103x, `run-103x`): c-c holds, H-PC1d (telemetry window on the CP thread) found; next H-PC1d A/B, (d) |
+| Run 103 instrumentation | 🟡 (a) done: CP split + presenter timers (Run 103a, `run-103`), paint-path timers located H-PR1 (Run 103a-3, `run-103a3`); (e) answered; H-PR1 fixed by T-004 (Run 103p, `run-103p`); H-PR2 confirmed by T-005 (Run 103q, `run-103q`) and fixed by T-006 (Run 103r, `run-103r`); H-PC1/H-PC1b rejected and (b) done by T-007 (Run 103s, `run-103s`); (c) done by T-008 (Run 103t): H-UP1 confirmed; lock holder found by T-009 (Run 103u, `run-103u`): VFS missing-file lookups; H-VFS1 fixed by T-010 (Run 103v, `run-103v`); per-call counters compiled out by T-011 (Run 103w, `run-103w`, clean baseline); H-PC1c measured by T-012 (Run 103x, `run-103x`): c-c holds, H-PC1d (telemetry window on the CP thread) found; H-PC1d confirmed by T-013 (Run 103y, `run-103y`, same-build A/B); next: session drift (+2.5 ms CP busy), attract unevenness, (d) |
 | 104 CP cost reduction (only if CP busy >30 ms) | Pending 103 |
 | 105 `xfer` reduction | Pending 103 |
 | 106 render-pass splits (coalescing A/B, then top forced-end call site) | Pending 103 |
@@ -48,3 +48,5 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | Run 103w | Deployed + benchmark (`toohuman_029.log`), idle CP busy 28.2 → 28.1 ms (no measurable change), clean baseline | `run-103w` (both repos) |
 | T-012 | Vblank-phase telemetry (`[port-vbl]`, `[port-vbl-frame]`), tag `R103x-vblank` | SDK `92a6327` |
 | Run 103x | Deployed + benchmark (`toohuman_030.log`), CP swap vblank-gated, guest 2 frames ahead, 44/69 idle 4-vblank frames follow the telemetry window | `run-103x` (both repos) |
+| T-013 | `[port-perf-sys]` sampler on a worker thread (cvar `perf_sys_sampler_async`), `[port-perf-win]` timer, tag `R103y-sysasync` | SDK `d5a2c14` |
+| Run 103y | Same-build A/B (`toohuman_031.log` async, `toohuman_032.log` inline), H-PC1d confirmed: window-adjacent 4-vblank frames 45 → 8; session base rate higher than Run 103x | `run-103y` (both repos) |
