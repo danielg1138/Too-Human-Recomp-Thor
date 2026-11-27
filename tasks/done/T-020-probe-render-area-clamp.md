@@ -52,6 +52,9 @@ cmake --build sdk/rexglue-sdk/out/build/android-arm64 --target rexruntime rexgpu
 Success = no `error:` lines. Deploy per `.clinerules/20-build-deploy.md`; `adb shell setprop debug.graphics.gpu.profiler.perfetto 0` before Arms A/B.
 
 ## Act report
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+- Files changed (reverted after the run, archived as `docs/history/probes/T-020_probe_render_area_clamp.patch`): `src/graphics/vulkan/command_processor.cpp` (cvar, `s_ra_*` state, `PortRaEnd` at the guest end sites, rectangle in the draw hook, `[port-probe-ra]`), `src/graphics/vulkan/deferred_command_buffer.cpp` (`PortPatchLastBeginRenderingArea`, offset of the last `render_area`), build tag `R103ag-probe-ra`. No header changes.
+- Build ok; deployed and `cmp` ok; three automated arms (`toohuman_058`–`060`).
+- Unexpected: the driver keeps 13 bins with the smaller render area.
+
+## Review
+Probe result in RUN_LOG Run 103ag: H-RA1 rejected, no GPU change, visuals identical. Code reverted; Thor back on `R103af-rpseq`.

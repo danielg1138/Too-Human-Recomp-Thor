@@ -52,6 +52,7 @@ Every run strictly adheres to:
 | **103ac** | Startup performance (`R103ac-pcache` / `R103ac2-pcache`, SDK `574bcdc` + fix `995b324`, T-017): persisted `VkPipelineCache` (`4D5307DE.fbo.vk.pcache`), cvar `vulkan_pipeline_cache_file`, `[port-pso-startup]` / `[port-pso-cache]` | Automated (`thor_bench.sh`): `toohuman_041.log` cold, `toohuman_042.log` warm, `toohuman_043.log` cache off, `toohuman_044.log` cold on the fixed build; bridge idle 50–51 windows each; session check FAST in all | Idle p50 49.9 / gpu 47.8–48.1 ms in all four (unchanged) | **Startup batch (1,794 pipelines): cold 112.1 s, warm 1.1 s, off 157.9 s; launch → first frame 2:02 / 0:16 / 2:48.** All of it is driver compile (`create_ms` 315 s summed off vs 2.3 s warm; `translate_ms` 0). Cache 44 MB | **H-PSO1 confirmed (same build, cache on/off).** Startup is ~2.5 min shorter on every warm launch. First periodic save failed on `VK_INCOMPLETE` (cache growing); fixed with a retry, confirmed in `toohuman_044`. |
 | **103ad** | Measurement only (build `R103ac2-pcache`, no code change, T-018): Adreno driver render stages via Perfetto (AGI System Profile failed: `traced_probes` crash-loops) | `toohuman_053` (baseline after reboot), `toohuman_054` + `port/out/agi/th_renderstages_bridge_idle.pftrace` (10 s, 190 frames): `0.1b` Bridge Idle (4,305 d/f) | 50.0 / gpu 47.8 (053); 50.2 / gpu 48.3 with render stages on (054) | **One Direct-mode (unbinned) pass of the main 2x RT takes 15.96 ms in every frame** (15.6–16.2, 190/190), pass 22–25 of ~26.7. Main RT 30.4 ms/f: Direct 8.2 passes 17.2 ms, binned 18.5 passes 13.2 ms. Binning 5.2 ms/f; GMEM loads/stores only 2.1 ms/f | **New lead (H-DM1, hypothesis): why the driver runs that pass Direct and what it draws.** Load/store traffic is not the main pass-split cost. Next: per-pass draw list for `0x0C84000` (instrumentation), then probes |
 | **103af** | Instrumentation (`R103af-rpseq`, T-019): ordered render-pass sequence dump `[port-rp-seq]` / `[port-rp-seq-pass]` (per-pass GPU ms, draws, state, scissor union, render area, begin/end site) | `toohuman_056.log` (render-stage property left on by gapit), `toohuman_057.log` (property off), automated: `0.1b` Bridge Idle (4,305 d/f) | 057: 49.9 / gpu 47.6 / busy 26.5 (= baseline); 056: 50.2 / gpu 52.2 (property on) | **The ~16 ms Direct pass is the main scene geometry pass:** i=52–54, 15.67–16.02 ms, **2,065 draws, 1.29 M vertices**, depth test/write on ~all, 398 pipeline changes, scissor union **640×720** vs render area **640×2048** (all 169 main-RT passes with draws stay in 640×720) | **H-DM1 answered (what it is); H-RA1 supported (65% of the render area is never drawn).** Next: probe clamping the render area to the used rows (needs user OK) |
+| **103ag** | **Probe** P1 (`R103ag-probe-ra`, T-020, never shipped; patch archived in `docs/history/probes/`): render area of guest passes patched to the drawn rectangle at pass end | `toohuman_058` (A: off), `toohuman_059` (B: on), `toohuman_060` + `port/out/agi/th_p1_probe_on.pftrace` (C: on, render stages): `0.1b` Bridge Idle | A 49.9 / gpu 47.5 · B 49.9 / gpu 47.8 | Probe worked (`patched=56.7/f`, rows 2,466 → 647 per pass, main RT `area=640x736`), but the driver still bins **13 bins of 672×160** (full attachment height); binning 985.5 vs 988.9 ms/10 s; geometry pass still Direct, 15.9–16.3 ms; screenshots identical | **H-RA1 rejected** (bins follow the attachment size, not `renderArea`). Next lever (hypothesis H-RA2): smaller host RT images, or why the driver picks Direct |
 
 ---
 
@@ -1539,6 +1540,31 @@ Every run strictly adheres to:
   2. **H-RA1 supported (counter):** the guest draws only rows 0–719 of the main RT (scissor union 640×720), but the render area is 640×2048, so ~65% of the area the driver bins (13 bins) is never drawn. Hypothesis: a render area of 640×720 cuts the bin count to ~5 for every main-RT pass and may let the driver bin pass ~53.
   3. **Pass splits (Run 106), counted:** 20 of the ~27 main-RT passes are 1–30-draw fragments ended by `shm_up` (shared-memory uploads), as in Run 103s. They cost ~6 ms per frame in total.
   4. **Next (needs the user's OK; behavior change):** probe P1, clamp the render area of guest RT passes to the rows the guest uses (from the scissor/viewport of the RT's draws), measured with render stages (bins, Direct vs binned) and `[port-rp-seq]`. Expected outcome (hypothesis): fewer bins on all main passes and possibly binned mode for pass ~53.
+
+### Run 103ag: Probe P1, Render Area Clamped to the Drawn Rectangle (`R103ag-probe-ra`, T-020)
+- **Context:** card T-020 (`tasks/done/T-020-probe-render-area-clamp.md`). **Probe** (labeled, cvar `probe_render_area_clamp` default off, never shipped). At each guest dynamic-rendering pass end, the recorded `ArgsVkBeginRendering::render_area` in the deferred stream is rewritten to the union of the pass's draw scissors (aligned up to 32 px); transfer passes, the depth pre-pass inside the reused transfer pass, the swap pass and 0-draw passes keep their area. The code was reverted after the run; the patch is `docs/history/probes/T-020_probe_render_area_clamp.patch`. The Thor runs build `R103af-rpseq` again.
+- **Runs (automated, `thor_bench.sh --attract 10`, all sessions FAST):** A `toohuman_058` (probe off, render-stage property 0), B `toohuman_059` (probe on, property 0), C `toohuman_060` (probe on, property 1, 10 s render-stage trace 17:05:40–17:05:52 → `port/out/agi/th_p1_probe_on.pftrace`). `--attract 10` reached bridge idle every time (launch → idle ~1:30).
+- **Measurement:**
+  - B: `[port-probe-ra] clamp=1 passes=56.7/f patched=56.7/f rows_before=2467 rows_after=646/pass`; geometry pass `i=56 rt[0x0C84000 …] gpu=15.927ms d=2065 … sc=[0,0,640,720] full=0 area=640x736 begin=rt_bar end=dump`.
+  | | A: probe off (`toohuman_058`) | B: probe on (`toohuman_059`) |
+  |---|---|---|
+  | Idle p50 / gpu / CP busy | 49.9 / **47.5** / 26.8 | 49.9 / **47.8** / 27.3 |
+  | Main-RT GPU (`[port-rp-seq] main_gpu`) | 27.2–27.8 ms (Run 103af) | 27.5–28.4 ms |
+  | Geometry pass | 15.83 ms, `area=640x2048` | 15.93 ms, `area=640x736` |
+  - Render stages, main RT 640×2x color 64 bpp + depth 32 bpp, 10 s each:
+  | | Run 103ad trace (probe off) | Arm C trace (probe on) |
+  |---|---|---|
+  | Surface height reported | 2048 | **736** |
+  | Binned passes: bins × bin size | **13 × 672×160** | **13 × 672×160** |
+  | Binned main-RT time | 2,510.5 ms (3,516 passes) | 2,552.8 ms (4,176 passes) |
+  | Direct main-RT time / largest | 3,264.5 ms / 16.15 ms | 3,205.4 ms / 16.31 ms |
+  | Binning stage total | 988.9 ms | 985.5 ms |
+  - Visuals: Arm A vs B bridge screenshots (`port/out/thor-logs/shots/toohuman_058_bridge.png`, `toohuman_059_bridge.png`) identical apart from the character's idle pose.
+- **Verdict:**
+  1. **H-RA1 rejected (A/B + trace):** the driver accepted the smaller render area (the surface reports 640×736) but kept 13 bins of 672×160, i.e. it sizes bins from the attachment (640×2048), not from `renderArea`. Binning time and GPU time did not change (47.5 → 47.8 ms, within noise).
+  2. **H-DM1b not tested:** bin count didn't change, so whether fewer bins would let the driver bin the geometry pass is still open; that pass stayed Direct (16.3 ms).
+  3. **The probe was visually invariant** (as expected: every draw is inside the patched area), but it has no gain, so it is not promoted.
+  4. **Next hypotheses (not measured):** *H-RA2:* host RT images sized to the used height (e.g. 640×736 instead of 640×2048) would cut bins to ~5; that is a render-target-cache change (EDRAM aliasing, resolves, transfers), not a probe-sized edit. *H-DM1c:* the driver picks Direct for the geometry pass for another reason (draw/vertex count, state changes, a GMEM budget for 2x MSAA × 96 bpp at this bin size); a probe could force a smaller attachment for that RT only to see whether bins and mode change.
 
 ---
 
