@@ -1502,7 +1502,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..8497c7b 100644
+index a744375..cf0ad6a 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -2159,7 +2159,7 @@ index a744375..8497c7b 100644
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103ab2-xferguest date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103ac2-pcache date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
@@ -6942,10 +6942,23 @@ index b49e033..60d39b9 100644
    if (rendering_info->colorAttachmentCount) {
      std::memcpy(args_ptr + color_attachments_offset, rendering_info->pColorAttachments,
 diff --git a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
-index 91ac08f..672e0a8 100644
+index 91ac08f..87baa3f 100644
 --- a/src/graphics/vulkan/pipeline_cache.cpp
 +++ b/src/graphics/vulkan/pipeline_cache.cpp
-@@ -29,6 +29,7 @@
+@@ -13,7 +13,12 @@
+ #include <array>
+ #include <atomic>
+ #include <cstdint>
++#include <chrono>
++#include <cstdio>
+ #include <cstring>
++#include <filesystem>
++#include <mutex>
++#include <thread>
+ #include <memory>
+ #include <set>
+ #include <string>
+@@ -29,6 +34,7 @@
  #include <rex/filesystem.h>
  #include <rex/logging.h>
  #include <rex/math.h>
@@ -6953,18 +6966,157 @@ index 91ac08f..672e0a8 100644
  #include <rex/thread.h>
  #include <rex/memory.h>
  #include <rex/graphics/util/draw.h>
-@@ -59,6 +60,10 @@ REXCVAR_DEFINE_BOOL(vulkan_tessellation_wireframe, false, "GPU/Vulkan",
+@@ -59,6 +65,149 @@ REXCVAR_DEFINE_BOOL(vulkan_tessellation_wireframe, false, "GPU/Vulkan",
                      "Render tessellation as wireframe")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
++REXCVAR_DEFINE_BOOL(vulkan_pipeline_cache_file, true, "GPU/Vulkan",
++                    "T-017: persist the driver's VkPipelineCache next to the pipeline storage "
++                    "(false = no driver cache, as before)");
++
 +namespace rex::graphics {
 +extern std::atomic<uint64_t> g_port_perf_pso_created;
 +}  // namespace rex::graphics
 +
++namespace {
++// T-017 (H-PSO1): persisted driver pipeline cache + startup timers. File-static state only.
++std::atomic<uint64_t> s_pso_create_ns{0};
++std::atomic<uint64_t> s_pso_create_n{0};
++std::atomic<uint64_t> s_pso_translate_ns{0};
++std::atomic<uint64_t> s_pso_translate_n{0};
++VkPipelineCache s_pcache = VK_NULL_HANDLE;
++VkDevice s_pcache_device = VK_NULL_HANDLE;
++PFN_vkCreatePipelineCache s_pfn_create_pcache = nullptr;
++PFN_vkGetPipelineCacheData s_pfn_get_pcache_data = nullptr;
++std::filesystem::path s_pcache_path;
++std::mutex s_pcache_save_mutex;
++std::atomic<uint64_t> s_pcache_dirty{0};
++std::atomic<bool> s_pcache_saver_started{false};
++
++uint64_t PortPsoNowNs() {
++  return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                      std::chrono::steady_clock::now().time_since_epoch())
++                      .count());
++}
++
++struct PortPsoTimer {
++  std::atomic<uint64_t>& ns;
++  std::atomic<uint64_t>& n;
++  uint64_t t0 = PortPsoNowNs();
++  ~PortPsoTimer() {
++    ns.fetch_add(PortPsoNowNs() - t0, std::memory_order_relaxed);
++    n.fetch_add(1, std::memory_order_relaxed);
++  }
++};
++
++void PortPcacheSave(const char* reason) {
++  std::lock_guard<std::mutex> lock(s_pcache_save_mutex);
++  if (s_pcache == VK_NULL_HANDLE || !s_pfn_get_pcache_data) return;
++  const uint64_t t0 = PortPsoNowNs();
++  // The cache can grow between the size query and the read while pipelines are being created
++  // (VK_INCOMPLETE): query again, with some headroom, up to 4 times.
++  size_t size = 0;
++  std::vector<uint8_t> data;
++  VkResult r = VK_INCOMPLETE;
++  for (int attempt = 0; attempt < 4 && r == VK_INCOMPLETE; ++attempt) {
++    if (s_pfn_get_pcache_data(s_pcache_device, s_pcache, &size, nullptr) != VK_SUCCESS || !size) {
++      REXGPU_WARN("[port-pso-cache] save failed reason={} (size query)", reason);
++      return;
++    }
++    size += 1024 * 1024;
++    data.resize(size);
++    r = s_pfn_get_pcache_data(s_pcache_device, s_pcache, &size, data.data());
++  }
++  if (r != VK_SUCCESS) {
++    REXGPU_WARN("[port-pso-cache] save failed reason={} (data, result {})", reason, int(r));
++    return;
++  }
++  std::filesystem::path tmp = s_pcache_path;
++  tmp += ".tmp";
++  FILE* f = std::fopen(tmp.string().c_str(), "wb");
++  if (!f) {
++    REXGPU_WARN("[port-pso-cache] save failed reason={} (open {})", reason, tmp.string());
++    return;
++  }
++  const bool ok = std::fwrite(data.data(), 1, size, f) == size;
++  std::fclose(f);
++  if (!ok || std::rename(tmp.string().c_str(), s_pcache_path.string().c_str()) != 0) {
++    REXGPU_WARN("[port-pso-cache] save failed reason={} (write/rename)", reason);
++    std::remove(tmp.string().c_str());
++    return;
++  }
++  REXGPU_INFO("[port-pso-cache] save={}KB in {:.0f}ms reason={}", size / 1024,
++              double(PortPsoNowNs() - t0) / 1e6, reason);
++}
++
++void PortPcacheInit(const rex::ui::vulkan::VulkanDevice* vulkan_device,
++                    const std::filesystem::path& path) {
++  if (s_pcache != VK_NULL_HANDLE || !REXCVAR_GET(vulkan_pipeline_cache_file)) {
++    if (!REXCVAR_GET(vulkan_pipeline_cache_file)) {
++      REXGPU_INFO("[port-pso-cache] disabled (vulkan_pipeline_cache_file = false)");
++    }
++    return;
++  }
++  const VkDevice device = vulkan_device->device();
++  const auto& ifn = vulkan_device->vulkan_instance()->functions();
++  s_pfn_create_pcache =
++      PFN_vkCreatePipelineCache(ifn.vkGetDeviceProcAddr(device, "vkCreatePipelineCache"));
++  s_pfn_get_pcache_data =
++      PFN_vkGetPipelineCacheData(ifn.vkGetDeviceProcAddr(device, "vkGetPipelineCacheData"));
++  if (!s_pfn_create_pcache || !s_pfn_get_pcache_data) {
++    REXGPU_WARN("[port-pso-cache] vkCreatePipelineCache / vkGetPipelineCacheData unavailable");
++    return;
++  }
++  std::vector<uint8_t> initial;
++  const char* state = "empty";
++  if (FILE* f = std::fopen(path.string().c_str(), "rb")) {
++    std::fseek(f, 0, SEEK_END);
++    const long len = std::ftell(f);
++    std::fseek(f, 0, SEEK_SET);
++    if (len > 0 && len <= 256l * 1024 * 1024) {
++      initial.resize(size_t(len));
++      if (std::fread(initial.data(), 1, initial.size(), f) != initial.size()) initial.clear();
++    }
++    std::fclose(f);
++    state = initial.empty() ? "unreadable" : "ok";
++  }
++  VkPipelineCacheCreateInfo info = {};
++  info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
++  info.initialDataSize = initial.size();
++  info.pInitialData = initial.empty() ? nullptr : initial.data();
++  VkResult r = s_pfn_create_pcache(device, &info, nullptr, &s_pcache);
++  if (r != VK_SUCCESS && !initial.empty()) {
++    // The driver rejected the data: start empty.
++    state = "rejected";
++    info.initialDataSize = 0;
++    info.pInitialData = nullptr;
++    r = s_pfn_create_pcache(device, &info, nullptr, &s_pcache);
++  }
++  if (r != VK_SUCCESS) {
++    s_pcache = VK_NULL_HANDLE;
++    REXGPU_WARN("[port-pso-cache] vkCreatePipelineCache failed ({})", int(r));
++    return;
++  }
++  s_pcache_device = device;
++  s_pcache_path = path;
++  REXGPU_INFO("[port-pso-cache] load={}KB {} path={}", initial.size() / 1024, state, path.string());
++  // Periodic saver: the app is usually force-stopped, so don't rely on shutdown.
++  bool expected = false;
++  if (s_pcache_saver_started.compare_exchange_strong(expected, true)) {
++    std::thread([] {
++      for (;;) {
++        std::this_thread::sleep_for(std::chrono::seconds(60));
++        if (s_pcache_dirty.exchange(0, std::memory_order_relaxed)) PortPcacheSave("periodic");
++      }
++    }).detach();
++  }
++}
++}  // namespace
++
  namespace rex::graphics::vulkan {
  
  namespace {
-@@ -71,6 +76,12 @@ void main() {
+@@ -71,6 +220,12 @@ void main() {
  }
  )";
  
@@ -6977,7 +7129,7 @@ index 91ac08f..672e0a8 100644
  constexpr bool IsTriangleDomainHostVertexShaderType(
      Shader::HostVertexShaderType host_vertex_shader_type) {
    return host_vertex_shader_type == Shader::HostVertexShaderType::kTriangleDomainCPIndexed ||
-@@ -376,6 +387,9 @@ bool VulkanPipelineCache::Initialize() {
+@@ -376,6 +531,9 @@ bool VulkanPipelineCache::Initialize() {
        creation_thread_count = std::min(uint32_t(REXCVAR_GET(vulkan_pipeline_creation_threads)),
                                         logical_processor_count);
      }
@@ -6987,7 +7139,20 @@ index 91ac08f..672e0a8 100644
      for (size_t i = 0; i < creation_thread_count; ++i) {
        std::unique_ptr<rex::thread::Thread> creation_thread =
            rex::thread::Thread::Create({}, [this, i]() { CreationThread(i); });
-@@ -427,6 +441,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -411,6 +569,12 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+   bool edram_fragment_shader_interlock =
+       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
+ 
++  // T-017: driver pipeline cache next to the pipeline description storage.
++  PortPcacheInit(command_processor_.GetVulkanDevice(),
++                 shader_storage_shareable_root /
++                     fmt::format("{:08X}.{}.vk.pcache", title_id,
++                                 edram_fragment_shader_interlock ? "fsi" : "fbo"));
++
+   // Initialize the pipeline storage stream - read pipeline descriptions and
+   // collect used shader modifications to translate.
+   std::vector<PipelineStoredDescription> pipeline_stored_descriptions;
+@@ -427,6 +591,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
          rex::path_to_utf8(pipeline_storage_file_path));
      return;
    }
@@ -6995,7 +7160,7 @@ index 91ac08f..672e0a8 100644
    pipeline_storage_file_flush_needed_ = false;
    // 'XEPS'.
    const uint32_t pipeline_storage_magic = 0x53504558;
-@@ -512,6 +527,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -512,6 +677,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
      pipeline_storage_file_ = nullptr;
      return;
    }
@@ -7003,7 +7168,17 @@ index 91ac08f..672e0a8 100644
    ++shader_storage_index_;
    shader_storage_file_flush_needed_ = false;
    struct {
-@@ -640,6 +656,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -622,6 +788,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+   }
+ 
+   if (!pipeline_creations.empty()) {
++    const uint64_t port_startup_t0 = PortPsoNowNs();  // T-017
++    const uint64_t port_create_ns0 = s_pso_create_ns.load(), port_create_n0 = s_pso_create_n.load();
++    const uint64_t port_tr_ns0 = s_pso_translate_ns.load(), port_tr_n0 = s_pso_translate_n.load();
+     {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+       startup_loading_ = true;
+@@ -640,6 +809,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
        creation_thread_count = std::min(uint32_t(REXCVAR_GET(vulkan_pipeline_creation_threads)),
                                         logical_processor_count);
      }
@@ -7013,7 +7188,32 @@ index 91ac08f..672e0a8 100644
      if (!blocking) {
        // Vulkan currently doesn't support deferred pipeline handles at draw time,
        // so complete preload creation regardless of blocking mode.
-@@ -765,7 +784,7 @@ void VulkanPipelineCache::EndSubmission() {
+@@ -681,6 +853,16 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+ 
+     REXGPU_INFO("Created {} graphics pipelines from Vulkan storage ({} requested)",
+                 created_pipeline_count.load(), pipeline_creations.size());
++    REXGPU_INFO(  // T-017
++        "[port-pso-startup] pipelines={} wall={:.1f}s create_ms={:.0f}(#{}) translate_ms={:.0f}(#{}) "
++        "threads={} pcache={}",
++        created_pipeline_count.load(), double(PortPsoNowNs() - port_startup_t0) / 1e9,
++        double(s_pso_create_ns.load() - port_create_ns0) / 1e6, s_pso_create_n.load() - port_create_n0,
++        double(s_pso_translate_ns.load() - port_tr_ns0) / 1e6,
++        s_pso_translate_n.load() - port_tr_n0, creation_thread_count,
++        s_pcache != VK_NULL_HANDLE ? "on" : "off");
++    s_pcache_dirty.store(0, std::memory_order_relaxed);
++    PortPcacheSave("startup");
+     {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+       startup_loading_ = false;
+@@ -715,6 +897,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+ }
+ 
+ void VulkanPipelineCache::ShutdownShaderStorage() {
++  if (s_pcache != VK_NULL_HANDLE && s_pcache_dirty.exchange(0)) PortPcacheSave("shutdown");  // T-017
+   if (storage_write_thread_) {
+     {
+       std::lock_guard<std::mutex> lock(storage_write_request_lock_);
+@@ -765,7 +948,7 @@ void VulkanPipelineCache::EndSubmission() {
        std::lock_guard<std::mutex> lock(creation_request_lock_);
        startup_loading = startup_loading_;
      }
@@ -7022,7 +7222,7 @@ index 91ac08f..672e0a8 100644
        creation_request_cond_.notify_one();
      } else {
        // Help worker threads on the processor thread to reduce warm-up latency.
-@@ -828,7 +847,7 @@ void VulkanPipelineCache::Shutdown() {
+@@ -828,7 +1011,7 @@ void VulkanPipelineCache::Shutdown() {
    last_pipeline_ = nullptr;
    for (const auto& pipeline_pair : pipelines_) {
      VkPipeline pipeline = pipeline_pair.second.pipeline.load(std::memory_order_acquire);
@@ -7031,7 +7231,7 @@ index 91ac08f..672e0a8 100644
        dfn.vkDestroyPipeline(device, pipeline, nullptr);
      }
    }
-@@ -1112,7 +1131,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
+@@ -1112,7 +1295,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
    }
  
    bool use_async = REXCVAR_GET(async_shader_compilation) && !creation_threads_.empty() &&
@@ -7040,7 +7240,7 @@ index 91ac08f..672e0a8 100644
    uint8_t async_priority = pipeline_util::kPriorityLowest;
    if (use_async) {
      uint32_t bound_rts =
-@@ -1130,11 +1149,27 @@ bool VulkanPipelineCache::ConfigurePipeline(
+@@ -1130,11 +1313,27 @@ bool VulkanPipelineCache::ConfigurePipeline(
      VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
      if (found_pipeline == VK_NULL_HANDLE) {
        PipelineCreationArguments creation_arguments;
@@ -7071,7 +7271,7 @@ index 91ac08f..672e0a8 100644
      }
      const PipelineLayoutProvider* found_pipeline_layout =
          it->second.pipeline_layout.load(std::memory_order_acquire);
-@@ -1159,21 +1194,16 @@ bool VulkanPipelineCache::ConfigurePipeline(
+@@ -1159,21 +1358,16 @@ bool VulkanPipelineCache::ConfigurePipeline(
    bool queued_async_creation = false;
    if (use_async) {
      creation_arguments_real.priority = async_priority;
@@ -7102,7 +7302,15 @@ index 91ac08f..672e0a8 100644
    }
  
    if (!queued_async_creation && !EnsurePipelineCreated(creation_arguments_real)) {
-@@ -1485,34 +1515,7 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
+@@ -1235,6 +1429,7 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
+ bool VulkanPipelineCache::TranslateAnalyzedShader(SpirvShaderTranslator& translator,
+                                                   VulkanShader::VulkanTranslation& translation) {
+   VulkanShader& shader = static_cast<VulkanShader&>(translation.shader());
++  PortPsoTimer port_timer{s_pso_translate_ns, s_pso_translate_n};  // T-017
+ 
+   // Perform translation.
+   // If this fails the shader will be marked as invalid and ignored later.
+@@ -1485,34 +1680,7 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
      bool cull_back = pa_su_sc_mode_cntl.cull_back;
      description_out.cull_front = cull_front;
      description_out.cull_back = cull_back;
@@ -7138,7 +7346,7 @@ index 91ac08f..672e0a8 100644
      description_out.front_face_clockwise = pa_su_sc_mode_cntl.face != 0;
    } else {
      description_out.polygon_mode = PipelinePolygonMode::kFill;
-@@ -1601,8 +1604,7 @@ bool VulkanPipelineCache::ArePipelineRequirementsMet(const PipelineDescription&
+@@ -1601,8 +1769,7 @@ bool VulkanPipelineCache::ArePipelineRequirementsMet(const PipelineDescription&
      return false;
    }
  
@@ -7148,7 +7356,7 @@ index 91ac08f..672e0a8 100644
      return false;
    }
  
-@@ -3213,7 +3215,12 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+@@ -3213,7 +3380,12 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
        assert_unhandled_case(description.primitive_topology);
        return false;
    }
@@ -7161,15 +7369,24 @@ index 91ac08f..672e0a8 100644
  
    VkPipelineViewportStateCreateInfo viewport_state;
    viewport_state.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-@@ -3482,6 +3489,7 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+@@ -3480,8 +3652,14 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+   const VkDevice device = vulkan_device->device();
    VkPipeline pipeline;
-   VkResult create_result = dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
-                                                          &pipeline_create_info, nullptr, &pipeline);
+-  VkResult create_result = dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
+-                                                         &pipeline_create_info, nullptr, &pipeline);
++  VkResult create_result;
++  {
++    PortPsoTimer port_timer{s_pso_create_ns, s_pso_create_n};  // T-017
++    create_result = dfn.vkCreateGraphicsPipelines(device, s_pcache, 1, &pipeline_create_info,
++                                                  nullptr, &pipeline);
++  }
++  s_pcache_dirty.fetch_add(1, std::memory_order_relaxed);  // T-017
 +  rex::graphics::g_port_perf_pso_created.fetch_add(1, std::memory_order_relaxed);
    if (create_result != VK_SUCCESS) {
      uint64_t ps_hash = creation_arguments.pixel_shader
                             ? creation_arguments.pixel_shader->shader().ucode_data_hash()
-@@ -3507,7 +3515,8 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+@@ -3507,7 +3685,8 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
      creation_arguments.pipeline->second.is_placeholder.store(true, std::memory_order_release);
    } else {
      creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);

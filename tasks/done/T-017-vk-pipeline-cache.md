@@ -1,7 +1,7 @@
 # T-017: Persist the Vulkan pipeline cache (startup compile ~3 min → ?)
 
 **Run:** Run 103ac (automated: one cold launch, then warm launches)   **Type:** performance, startup only (visually invariant)
-**Written by:** Claude Code, 2026-11-27   **Build tag:** `R103ac-pcache`   **Status:** draft, waiting for the user's OK (behavior change)
+**Written by:** Claude Code, 2026-11-27   **Build tag:** `R103ac-pcache`   **Status:** approved by user 2026-11-27, implemented (SDK `574bcdc`, fix `995b324`)
 
 ## Goal
 Every launch spends **158 s re-creating the 1,794 stored pipelines** before the first frame (`toohuman_040.log`: first `Creating graphics pipeline state` at 14:48:24.4, `Created 1794 graphics pipelines from Vulkan storage (1794 requested)` at 14:51:02.8; ~88 ms each, 2 creation threads). The shader store (`cache/shaders/shareable/4D5307DE.xsh`) and the pipeline-description store (`4D5307DE.fbo.vk.xpso`) already work. But `vkCreateGraphicsPipelines` is called with `VK_NULL_HANDLE` as the pipeline cache (`pipeline_cache.cpp` ~3490), so the Adreno driver compiles every pipeline from SPIR-V again on every launch.
@@ -56,6 +56,10 @@ Success = no `error:` lines, count ≥ 3. Sanity expectation for the smoke check
 **H-PSO1 confirmed** if warm ≤ 50% of cold and cache-off ≈ cold. If warm barely improves, translation dominates (`translate_ms`), and the next step is caching translated SPIR-V instead.
 
 ## Act report
-- Files changed:
-- Commands run + last lines of output:
-- Anything unexpected:
+- Files changed (SDK): `src/graphics/vulkan/pipeline_cache.cpp` only (plus the build tag in `src/graphics/command_processor.cpp`): cvar `vulkan_pipeline_cache_file`; file-static cache state, `PortPcacheInit` / `PortPcacheSave`, `PortPsoTimer`; the cache is created in `InitializeShaderStorage`, passed to `vkCreateGraphicsPipelines`, saved after the startup batch, every 60 s if dirty (detached thread), and in `ShutdownShaderStorage`. The three Vulkan functions come from `vkGetDeviceProcAddr` (adding them to `include/rex/ui/vulkan/functions/device_1_0.inc` would change a header struct layout).
+- Commands: Android build clean; tag + format strings present; jniLibs, install copy and APK libs match (`cmp`); APK installed. Run 103ac (four automated launches) documented in RUN_LOG.
+- Deviation from the card: no `pcache_hit_est` field (the warm `create_ms` shows the hit rate directly).
+- Unexpected: `VK_INCOMPLETE` on the first periodic save while the cache was growing; fixed in `995b324` with a retry (build tag `R103ac2-pcache`), confirmed in `toohuman_044`.
+
+## Review (Claude Code, 2026-11-27)
+Matches the card. No `include/` or generated-code changes. The cache never changes what a pipeline does, only whether the driver recompiles it. The cache object is never destroyed (process exit frees it), so the saver thread can't race a destroy. Saves go through `.tmp` + `rename`.

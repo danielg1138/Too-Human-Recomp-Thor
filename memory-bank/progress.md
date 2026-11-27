@@ -9,7 +9,7 @@
 | 104 CP cost reduction (only if CP busy >30 ms) | Pending 103 |
 | 105 `xfer` reduction | Pending 103 |
 | 106 render-pass splits (coalescing A/B, then top forced-end call site) | Pending 103 |
-| 107 spike fix (spread uploads, cache converted indices, persist `VkPipelineCache`) | Pending 103(c) |
+| 107 spike fix (spread uploads, cache converted indices; ~~persist `VkPipelineCache`~~ done in Run 103ac) | Pending 103(c) |
 | 108+ visual trade-offs (separate runs) | After 104–107 |
 | M3 20-minute validation | Last |
 
@@ -57,3 +57,5 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | Run 103aa | Deployed + benchmark (`toohuman_035.log`), `xfer` split: 2x main depth 42% with 958 guest-like draws/f (H-XF1), real transfers ≈ 4.3 ms (depth ping-pong on base 736) | `run-103aa` (both repos) |
 | T-016 | Guest draws in transfer passes (`[port-perf-xfer-guest]`, `xd=`), cvar `vulkan_xfer_pass_reuse`; fix for the blind counter (`3d1215e`), tag `R103ab2-xferguest` | SDK `9e78479`, `3d1215e` |
 | Run 103ab | Same-build A/B (`toohuman_037` reuse, `toohuman_038` no reuse): H-XF1 confirmed, real `xfer` 4.9 ms, reuse saves 0.4 ms (stays default) | `run-103ab` (both repos) |
+| T-017 | Persisted `VkPipelineCache` + `[port-pso-startup]` / `[port-pso-cache]`, cvar `vulkan_pipeline_cache_file`; `VK_INCOMPLETE` retry fix, tag `R103ac2-pcache` | SDK `574bcdc`, `995b324` |
+| Run 103ac | Automated (`thor_bench.sh`), cold / warm / off: startup batch 112 / 1.1 / 158 s, launch → first frame 2:02 / 0:16 / 2:48; idle unchanged | `run-103ac` (both repos) |
