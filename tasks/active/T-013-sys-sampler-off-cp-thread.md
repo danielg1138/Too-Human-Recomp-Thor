@@ -56,7 +56,7 @@ Success = no `error:` lines and both counts ≥ 1. Then deploy per `.clinerules/
 1. Save md5 check against `docs/history/save_backups/2026-11-23_thor_pre_run103v/`. Pull a copy of the device `toohuman.toml` first.
 2. **Arm A (async, default):** smoke check: `build_tag=R103y-sysasync`, `[port-perf-win] … sys=async`, `[port-perf-sys]` still once per window. User: attract → Start → Continue Campaign → **bridge idle ~90 s** → pause (combat is optional; it's GPU-bound and the window effect is lost there). Pull the log, force-stop, restore the save.
 3. **Arm B (inline = today):** add `perf_sys_sampler_async = false` to the device `toohuman.toml` (confirm the section/key syntax against `port/android/toohuman_thor.toml` and the Run 103v Arm B note), launch, and check `sys=inline`. Same route and idle time. Pull the log, force-stop, restore the save, and push back the original `toohuman.toml` (`grep -c perf_sys` = 0).
-4. If the device gets noticeably warmer in Arm B than in Arm A (`[port-perf-sys] temp`), note it, since temperature can shift frame times. The arm order is fixed (A first) so that Arm B can't benefit from a cooler start.
+4. **Cool-down gate (user request, 2026-11-26):** both arms start from the same measured temperature, not after a fixed wait. Before Arm A, with the game stopped, read `cpu-1-9` (the same zone `[port-perf-sys]` reports as the max) with `adb shell cat /sys/class/thermal/thermal_zone*/temp` + `type` (readable without root, checked 2026-11-26: idle at rest `cpu-1-9` 44.9 °C, `gpuss-0` 38.5 °C). Record it as `T0`. After Arm A, force-stop, keep the screen on at the launcher, and wait (Monitor, polling every 15 s) until `cpu-1-9` ≤ `T0 + 2 °C` **and** `gpuss-0` ≤ its `T0` value + 2 °C, with at most 20 min. If the cap is hit, record the start temperature and go anyway. Record the start temperature and the idle peak `[port-perf-sys] temp` for each arm in the RUN_LOG table. Arm order stays A then B.
 
 ## Success criteria (Hypothesis → Measurement)
 | Check | Arm B (inline) expected ≈ Run 103x | Arm A (async) pass |
@@ -67,6 +67,7 @@ Success = no `error:` lines and both counts ≥ 1. Then deploy per `.clinerules/
 | Idle 4-vblank frames total (`[port-vbl] frames`) | ~69 per 110 s | about 25–30 per 110 s (the unexplained rest) |
 | Idle CP busy / p50 / gpu | 28.0 / 50.0 / 48.1 | same or lower; p50 unchanged |
 | `sys_skipped` | n/a | 0 |
+| Start temp `cpu-1-9` / idle peak | recorded | within 2 °C of Arm B at start |
 | Visuals, saves | — | unchanged |
 
 **Verdict rules:** if Arm A meets the first three rows and Arm B reproduces Run 103x, **H-PC1d is confirmed** (same-build A/B), and Arm A becomes the default. If the share doesn't move, H-PC1d is rejected and the correlation came from something else in the window block (then time the other window parts).
