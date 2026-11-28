@@ -76,6 +76,7 @@ Every run strictly adheres to:
 | **103az** | Same manual flow, `R103au2-nodump`, **T-031 off** (`shm_vertex_upload_block_kb = 0` in the device toml) | `toohuman_095.log`: bridge, session FAST (menu 122.5, attract 139.1, idle cp_idle 5.0); `[port-shm-ahead] block_kb=0 widened=0/f` | p50 49.9 / gpu **48.0** at 4,305 d/f | Screenshot `shots/playtest_095_t031off.png` | **Sword renders correctly, no line.** With 103ay: **strong evidence that T-031 causes the fault** (1 sample per arm, same flow, same build, same boot). T-031 costs ~1 ms of GPU to turn off, as measured in Run 103ar |
 | **103ba** | User playtest incl. combat + boss arena, `R103au2-nodump`, **T-031 off** (device toml) | `toohuman_095.1.log` + `toohuman_095.log` (rotated at 00:06), 23:58–00:11, session FAST | Bridge/combat 00:00–00:06: p50 **50.0**, gpu 45–56, 4,200–4,600 d/f. Green area 00:07–00:08: p50 **33.3**, gpu 33.0, 2,242 d/f. Boss arena 00:09–00:11: p50 **66.8** (p90 84), gpu **70.7**, **8,164 d/f** | 25 new pipelines in all (11 at 00:07, 14 at 00:09); 7 of them in spike frames at 00:09, 6 frames ≥100 ms in that minute, none after | **No visual faults reported with T-031 off.** Boss-arena "hitchiness": a burst of pipeline compiles on entry (00:09), then a steady GPU-bound 15 fps (67/83 ms alternation). GPU time grows with draws (~8.7 µs per draw). New heavy-scene save: play time 01:14:05 |
 | **103bb** | Default flip: `R103bb-t031off`, `shm_vertex_upload_block_kb` default 64 → **0**; default toml | `toohuman_096.log`: `0.1b` Bridge Idle, 21 windows, session FAST (menu 126.4, attract 146.7, idle cp_idle 6.0) | p50 **49.9** / gpu **47.9** / busy 27.7 at 4,305 d/f | `[port-shm-ahead] block_kb=0 widened=0/f`; 0 `VK_ERROR` / validation | **Smoke check passed:** new tag loaded, T-031 off without any toml line, bridge and sword render correctly. GPU +0.9 ms against T-031 on (47.0, Run 103ax), as expected. Fix investigation: T-036 |
+| **103bc** | **Probe** (`R103bc-probe-ds`, T-037, never shipped; reverted, patch archived): per-draw state ceilings on main-RT guest passes, in-launch A/B `probe_draw_state=0,1,2,3` | `toohuman_097.log`: `0.1b` Bridge Idle, 18/16/16/18 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A **48.1** · B no fragments **36.8** · C B + pipelines once **35.2** · D no main-RT draws **25.7**. Main-RT gpu: 27.65 / 17.43 / 15.65 / 0.20 | `applied=3231/f` (B, C); C `pipe_kept=186/f`, `pipe_skipped=1802/f` (draws that ran on a skipped pipeline); D `draw_skipped` ≈ main-RT draws | **Main-RT draws = 27.5 ms of GPU per frame: fragments ~10.2 ms (37%), pipeline switches ~1.8 ms (H-PS1 partial, not the lever), remaining per-draw (vertices + per-draw fixed + constants) ~15.4 ms (~4.8 µs/draw).** B's p50 is 33.6 at gpu 36.8: ~11 ms of GPU cut reaches 30 fps on the bridge |
 
 ## Detailed Run Reports
 
@@ -1916,6 +1917,28 @@ Every run strictly adheres to:
 - **Smoke run:** `thor_bench.sh run103bb-t031off-default --tag R103bb-t031off --attract 10 --idle 40 --cool` (`toohuman_096.log`), default device toml.
 - **Result:** `[port-build] build_tag=R103bb-t031off`; `[port-shm-ahead] block_kb=0 widened=0/f req_pages=0.0/f`; session FAST; bridge `p50 49.9, gpu 47.9, d/f 4305`; screenshot correct, sword present.
 - **Verdict:** shipped default is now T-031 off. Code reading suggests a mechanism (hypothesis H-T31a: widened pages that aren't writable when uploaded get no write watch, so later writes there never invalidate them). It's written up with a measurement plan in `tasks/active/T-036-t031-stale-vertex-fix.md`; not tested.
+
+### Run 103bc: Probe, Per-Draw State Ceilings on the Main RT (`R103bc-probe-ds`, T-037)
+- **Context:** **probe**, user-approved sweep ("Start the sweep", 2026-11-28); never shipped; reverted after the run (patch `docs/history/probes/T-037_probe_per_draw_state.patch`); the Thor is back on `R103bb-t031off`. Card `tasks/active/T-037-probe-per-draw-state.md`. Run: `thor_bench.sh probeds --tag R103bc-probe-ds --attract 10 --cool --ab "probe_draw_state=0,1,2,3" --toml "perf_rp_seq_period_s = 2"` (`toohuman_097.log`).
+- **Arms (main-RT guest passes only):** A off; B empty scissor (no fragments); C B + skip pipeline binds after the first in the pass when the layout matches; D skip the draw calls (state still recorded).
+- **Measurement (bridge, settle windows dropped):**
+
+| arm | windows | p50 | frame gpu | main-RT gpu (rpseq, n) | counters |
+|---|---|---|---|---|---|
+| A off | 18 | 50.1 | **48.2** | 27.65 (18) | all 0 |
+| B no fragments | 16 | 33.6 | **36.8** | 17.43 (16) | `applied=3231.0/f` |
+| C B + pipelines once | 16 | 33.3 | **35.2** | 15.65 (16) | `pipe_kept=186/f pipe_skipped=1802/f` |
+| D no main-RT draws | 18 | 33.1 | **25.7** | 0.20 (20) | `draw_skipped` ≈ 1,490–1,570/f per window (counted on both halves) |
+
+- **Result:** main-RT draws carry ~27.5 ms of GPU per bridge frame. Fragment work is ~10.2 ms of main-RT time (−11.4 ms frame). Pipeline switches are ~1.8 ms. The rest (~15.4 ms over 3,231 draws, ~4.8 µs/draw) is vertex work + per-draw fixed cost + constants rebinds (constants ≤ ~1.1 µs/bind, Run 103ao). Frame GPU falls less than main-RT GPU in D (−22.4 vs −27.5): other passes absorb some of it (not analyzed).
+- **Verdict:**
+  - H-PS1 (pipelines are the per-draw cost) is **partial by the pre-set rule (1.6 ms) and not the lever**.
+  - H-DC3 (draw execution carries the cost) is **supported (D −22.4 ms ≥ 15)**.
+  - Arm B also shows the 30 fps line: at frame GPU ~37 ms the bridge p50 is 33.6 ms. So **~11 ms of GPU cut reaches 30 fps**.
+  - Two big levers remain:
+    1. **fragments, ~10 ms** (is it pixel count / MSAA / bandwidth, or shader ALU?)
+    2. **per-draw ~15 ms** (vertex work vs fixed per-draw cost vs constants)
+  - Next: a fragment ceiling sweep (half-area scissor = pixel-count scaling, MSAA 1x, trivial pixel shader) and a per-draw split (one triangle + no fragments vs no fragments).
 
 ## Audit 2026-11-02: Re-verification of Runs 067–093
 
