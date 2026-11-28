@@ -71,6 +71,7 @@ Every run strictly adheres to:
 
 ---
 | **103aw** | Playtest + relaunch (`R103au2-nodump`, T-031 on; relaunch with `shm_vertex_upload_block_kb = 0`) | `toohuman_091.log`: user playtest, manual launcher start, bridge. `toohuman_092.log`: bench relaunch, **aborted** at the session check | 091 bridge: p50 66.7 / gpu **~68** at 4,252 d/f (bench bridge is 4,305 d/f, gpu 46.9) | 091 session check: menu `proc_cpu` 157.4 → SLOW. 092: menu 147.7 → SLOW (start temps cpu 59.9 °C / gpu 59.7 °C, uptime 6.5 h) | **User saw broken bridge geometry** (large dark smeared polygons, character barely visible; HUD fine). Same build rendered correctly in bench `toohuman_088` (FAST session). Open: T-031 vs device state. Next: reboot the Thor, then re-test |
+| **103ax** | After a Thor reboot: bench, `R103au2-nodump`, T-031 on (default) | `toohuman_093.log`: `0.1b` Bridge Idle, 20 windows, session FAST (menu 120.5, attract 150.6, idle cp_idle 10.0) | p50 **49.9** / gpu **47.0** / busy 26.7 at 4,305 d/f | Start temps cpu 42.2 °C / gpu 35.7 °C (`--cool`) | **Bridge renders correctly** with T-031 on. The bench route doesn't reproduce Run 103aw. Next: the user's manual launcher flow, T-031 on |
 
 ## Detailed Run Reports
 
@@ -1873,6 +1874,12 @@ Every run strictly adheres to:
 - **Relaunch with T-031 off (`toohuman_092`):** `thor_bench.sh run103aw-t031off --tag R103au2-nodump --attract 10 --idle 40 --toml "shm_vertex_upload_block_kb = 0"` **aborted** at the session check (menu `proc_cpu` 147.7 → SLOW; start temps cpu-1-9 59.9 °C, gpuss-0 59.7 °C; uptime 6 h 31 min). No bridge reached; save and toml restored (md5 / cmp ok).
 - **Hypotheses (none confirmed):** H1, T-031 widened vertex uploads give the GPU wrong vertex data in this flow. H2, a device-state problem (the SLOW session state, last seen around `toohuman_083`) breaks rendering as well as slowing it. Both 091 and 092 started in the SLOW state; the good 088 did not.
 - **Verdict:** open. Next: reboot the Thor, then (a) bench with T-031 on, matching 088, and (b) the same manual flow the user used, then T-031 off if (b) is still broken.
+
+### Run 103ax: Bridge After Reboot, T-031 On (`R103au2-nodump`)
+- **Context:** follow-up to Run 103aw. Thor rebooted (`adb reboot`, uptime 0 min), then `thor_bench.sh run103ax-reboot-t031on --tag R103au2-nodump --attract 10 --idle 40 --cool` (`toohuman_093.log`). Default toml, so T-031 is on (`block_kb=64`).
+- **Measurement:** session check `menu (2 d/f) proc_cpu median 120.5 -> FAST`, `attract 150.6 -> FAST`, `idle cp_idle 10.0 -> FAST`. Bridge segment: `#w 20, p50 49.9, gpu 47.0, d/f 4305, busy 26.7, wait 20.7`.
+- **Result:** the bridge screenshot (`shots/toohuman_093_bridge.png`) renders correctly and matches 088/090. GPU 47.0 matches the earlier T-031 baseline of 46.9.
+- **Verdict:** in the bench route after a reboot, T-031 shows no visual fault. That doesn't clear H1: the user's flow (manual launcher start, own menu timing) hasn't been repeated yet. Next: the user repeats the manual flow with T-031 on (fresh boot state).
 
 ## Audit 2026-11-02: Re-verification of Runs 067–093
 
