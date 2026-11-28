@@ -81,6 +81,7 @@ Every run strictly adheres to:
 | **103be** | **Probe** (`R103be-probe-ladder`, T-039, never shipped; reverted, patch archived): state ladder on main-RT guest draws, in-launch A/B `probe_ladder=0,1,2,3,4`; bench now sets `log_max_file_size_mb = 64` (no rotation) | `toohuman_099.log` (5.4 MB, one file): `0.1b` Bridge Idle, 12/14/16/16/13 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A **47.8** · B no px + 1 tri **34.6** · C + constants once **32.1** · D + textures once **32.0** · E + pipelines once **30.2**. Main-RT gpu: 27.69 / 15.74 / 13.01 / 12.99 / 11.06 | `const_skip=3093.5/f`, `tex_skip=1545.1/f`, E `pipe_kept=176.6/f pipe_skip=2253/f` | **Constants rebinds 2.7 ms, texture sets ~0, pipelines 1.9 ms. A bare draw (no pixels, 1 triangle, no state changes) still costs 11.06 ms / 3,231 = 3.4 µs.** Pre-set rule: E ≥ 10 ms → the draw call itself dominates |
 | **103bf** | **Probe** + counters (`R103bf-probe-bare`, T-040, never shipped; patch archived): bare main-RT draws, in-launch A/B `probe_ladder=0,4,5,6,7` | `toohuman_100.log` (one file): `0.1b` Bridge Idle, 12/13/15/16/14 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A 48.1 · B bare 30.5 · C + scissor once 30.4 · D + no GS draws 30.3 · E + non-indexed 30.3. Main-RT gpu: 27.74 / **11.25 / 11.28 / 11.04 / 11.05** | `[port-draw-kind] draws=3075/f gs=106 tess=0 vs_expand=0 indexed=2970 vs_kb_avg=22.6 ps_kb_avg=34.4 vs_ge16kb=2020 \| p1=96 p4=2970 p13=10` | **Probe scissor confound: none. H-BD2 (geometry shaders) rejected:** 106 GS draws/f (96 point lists, 10 quad lists) ≈ 0.2 ms. **H-BD5 (index fetch) rejected:** 0. The ~11 ms of bare draws stays unexplained; left are H-BD1 (translated VS latency; VS SPIR-V avg 22.6 KB) and H-BD3 (driver per-draw cost) |
 | **103bg** | **Probe** (`R103bg-probe-tvs`, T-041 on top of T-040, never shipped; reverted, patch archived): startup cvar `probe_trivial_vs` (trivial GLSL VS for all non-GS guest pipelines). Two launches, each `--ab "probe_ladder=0,1,4"` | X `toohuman_101.log` (VS real), Y `toohuman_102.log` (VS trivial; `[port-probe-tvs] trivial VS module=ok`, 0 pipeline failures, 65+ pipelines); both session FAST, 4,305 d/f | Main-RT gpu, real → trivial VS: all state 27.75 → **11.09** · no px + 1 tri 15.40 → **5.19** · bare 10.94 → **4.57**. Frame gpu Y: 27.9 / 24.2 / 23.8 (X 48.0 / 34.7 / 30.1) | Y arm A p50 **33.2** (30 fps) | **H-BD1 supported (rule: Y4 ≤ X4 − 5):** the translated vertex shader costs ~10 ms per frame on the main RT even at 1 triangle per draw (~3.3 µs per draw, independent of vertex count). Bare draws without it: 4.57 ms (~1.5 µs). **The VS per-draw launch cost is the lever** |
+| **103bh** | **Probe** (`R103bh-probe-vsstrip`, T-042 on top of T-040/T-041, never shipped): startup cvar `probe_vs_strip` (VS only; bit 0 vertex-fetch loads → address, bit 1 float constants → r0). 4 launches, `--ab "probe_ladder=0,1"` | `toohuman_103` (0), `_104` (1), `_105` (2), `_106` (3); all `vulkan_pipeline_cache_file = false`; 0 errors; 4,305 d/f | Main-RT gpu, arm `1` (no px + 1 tri): **14.94 / 11.17 / 14.34 / 10.42** (strip 0 / 1 / 2 / 3). Trivial VS (Run 103bg): 5.19 | Arm `0` in 1 and 2 blows up (garbage geometry: 50.4 / 113.1 ms main-RT); strip 3 arm 0 frame gpu 37.1, p50 33.6 | **Vertex fetch ≈ 3.8 ms (H-VS2 partial by the rule's 4 ms line), float constants ≈ 0.6 ms (H-VS1 rejected), the rest of the VS body ≈ 5.2 ms (H-VS3 supported: 10.42 ≥ 5.19 + 5).** The Thor's 128 MB `maxStorageBufferRange` means 4 shared-memory bindings, so every fetch load is a 4-way switch |
 
 ## Detailed Run Reports
 
@@ -2040,6 +2041,25 @@ Every run strictly adheres to:
     - (H-VS2) shared-memory SSBO vertex fetch latency
     - (H-VS3) shader size / register pressure (VS SPIR-V avg 22.6 KB)
   - Next: GLSL VS variants that each do only one of these against the same descriptor layout. Then a real fix in the SPIR-V translator, visually invariant.
+
+### Run 103bh: Probe, Strip Parts of the Translated Vertex Shader (`R103bh-probe-vsstrip`, T-042)
+- **Context:** **probe** ("Yes, pin it down", 2026-11-28); never shipped; patch archived as `docs/history/probes/T-042_probe_vs_strip.patch` (includes T-040/T-041). Card `tasks/active/T-042-probe-vs-strip.md`. The device reports `maxStorageBufferRange: 134217728`, so `GetSharedMemoryStorageBufferCountLog2()` = 2. That gives 4 SSBO bindings, and every `LoadUint32FromSharedMemory` is a 4-way `OpSwitch` + `OpPhi`.
+- **Runs:** `thor_bench.sh vsstrip$v --tag R103bh-probe-vsstrip --attract 10 --cool --no-session-abort --ab "probe_ladder=0,1" --toml "perf_rp_seq_period_s = 2 / vulkan_pipeline_cache_file = false / probe_vs_strip = $v"` for v = 0, 1, 2, 3 (`toohuman_103`…`_106`). Bridge 4,305 d/f in all; 0 `VK_ERROR` / pipeline failures.
+- **Measurement (bridge, settle dropped):**
+
+| `probe_vs_strip` | arm 1 main-RT gpu (n) | arm 1 frame gpu | arm 0 main-RT / frame gpu |
+|---|---|---|---|
+| 0 (real VS) | **14.94** (20) | 34.0 | 27.74 / 47.9 |
+| 1 (no fetch loads) | **11.17** (20) | 32.1 | 50.41 / 69.8 (garbage geometry → huge triangles) |
+| 2 (no float-constant loads) | **14.34** (20) | 32.2 | 113.06 / 130.7 (garbage) |
+| 3 (both) | **10.42** (20) | 26.5 | 21.81 / 37.1 (p50 33.6) |
+| trivial VS (Run 103bg, other build) | 5.19 | 24.2 | 11.09 / 27.9 |
+
+- **Result (per frame, main RT, 1 triangle per draw, no pixels):** vertex fetch path −3.8 ms; float-constant reads −0.6 ms; both −4.5 ms. ~5.2 ms remains between the stripped VS and a trivial VS.
+- **Verdict:**
+  - H-VS1 (float-constant UBO) **rejected** (0.6 ms).
+  - H-VS2 (vertex fetch) **partial**: 3.8 ms, just under the 4 ms rule. Fix candidate: drop the 4-way binding switch, e.g. buffer device address or one binding, if the switch rather than the load is the cost. Next probe: real loads from one binding, no switch.
+  - H-VS3 **supported**: the remaining VS body (fetch-constant / system-constant reads, ALU, control flow, outputs) costs ~5.2 ms. Candidate (not tested): the translator's control-flow structure (loop + switch over the guest control-flow index).
 
 ## Audit 2026-11-02: Re-verification of Runs 067–093
 
