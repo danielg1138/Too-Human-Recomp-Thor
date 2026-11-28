@@ -88,6 +88,19 @@ press() {  # $1 = evdev key code (304 A, 305 B, 315 Start)
 }
 PHYS=$(adb shell dumpsys display | tr -d '\r' | grep -m1 'DisplayDeviceInfo{"Built-in Screen"' | sed -E 's/.*uniqueId="local:([0-9]+)".*/\1/')
 shot() { adb exec-out screencap -p -d "$PHYS" > "$SHOTS/$1.png" 2>/dev/null; }
+# Screenshot sanity (audit 2026-11-28): a correct bridge shot is ~2.4 MB; broken geometry
+# (Run 103au, T-031) gave 180-560 KB. Probe builds (tag contains "probe") may drop pixels on purpose.
+SHOT_MIN_BYTES=1500000; SHOT_WARN=""
+check_shot() {
+  local f="$SHOTS/$1.png" n
+  n=$(stat -f %z "$f" 2>/dev/null || stat -c %s "$f" 2>/dev/null || echo 0)
+  if [ "$n" -lt "$SHOT_MIN_BYTES" ]; then
+    case "$TAG" in
+      *probe*) log "screenshot $1.png is $n bytes (probe build: not judged)" ;;
+      *) SHOT_WARN="$SHOT_WARN $1=$n"; log "WARNING: screenshot $1.png is only $n bytes (< $SHOT_MIN_BYTES): broken rendering? Open it before trusting this run." ;;
+    esac
+  fi
+}
 
 log "snapshot: $(bash scripts/android/thor_snapshot.sh "bench_$LABEL")"
 # AGI/gapit leave the driver render-stage producer and the capture layer enabled (Run 103af: +4.6 ms GPU).
@@ -171,14 +184,16 @@ press 304; log "Continue Campaign at $(dev_time)"
 # 5. Bridge idle: wait for 4,305 d/f, then idle for $IDLE seconds.
 end=$(( $(date +%s) + 120 ))
 until [ "$(last_dpf)" = 4305 ]; do alive || abort "process died while loading"; [ $(date +%s) -lt $end ] || abort "bridge idle (4,305 d/f) not reached; see the menu screenshot"; sleep 3; done
-T_IDLE=$(dev_time); shot "${LOGNAME%.log}_bridge"; log "bridge idle from $T_IDLE"
+T_IDLE=$(dev_time); shot "${LOGNAME%.log}_bridge"; check_shot "${LOGNAME%.log}_bridge"; log "bridge idle from $T_IDLE"
 if [ "$NO_LAUNCH" = 1 ]; then
   log "holding bridge idle for the capture (until the app exits or ${IDLE} s)"
   end=$(( $(date +%s) + IDLE ))
   while alive && [ $(date +%s) -lt $end ]; do sleep 5; done
   alive || log "app exited (capture finished?)"
 else
-  sleep "$IDLE"
+  # Second shot mid-idle, so an in-launch A/B usually covers a second arm.
+  sleep $(( IDLE / 2 )); shot "${LOGNAME%.log}_bridge2"; check_shot "${LOGNAME%.log}_bridge2"
+  sleep $(( IDLE - IDLE / 2 ))
 fi
 T_END=$(dev_time)
 
@@ -199,6 +214,7 @@ attract=$T_ATTRACT
 menu=$T_MENU
 idle_from=$T_IDLE
 idle_to=$T_END
+shot_warn=${SHOT_WARN:-none}
 EOF
 log "phases: ${LOCAL%.log}.bench.txt"
 python3 scripts/android/thor_log.py digest "$LOCAL" | sed -n '/== session check/,/^$/p'
@@ -207,4 +223,5 @@ python3 scripts/android/thor_log.py digest "$LOCAL" --from "$T_IDLE" --to "$T_EN
 if [ -n "$AB" ]; then
   python3 scripts/android/thor_log.py digest "$LOCAL" --from "$T_IDLE" --to "$T_END" --by-arm | sed -n '/== by arm/,/^$/p'
 fi
+[ -n "$SHOT_WARN" ] && log "WARNING: small bridge screenshot(s):$SHOT_WARN (see $SHOTS)"
 rm -rf "$TMP"

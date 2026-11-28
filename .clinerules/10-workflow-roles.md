@@ -27,6 +27,7 @@ The older Cline split (OpenRouter Claude as Plan, local Qwen as Act) is optional
 2. Smoke check within ~30 s of launch, then again after boot: `python3 scripts/android/thor_log.py pull --expect-tag <tag>`. Never read a raw log into context. After the shader compile, wait ~30 s for the 2-draw menu windows and read the digest's `== session check`: if the menu row says SLOW, take a snapshot, force-stop, reboot the Thor, and relaunch before the user plays.
 3. The user plays the benchmark segments and reports when done, with rough times per segment and what they saw.
 4. As soon as the user reports done: pull the log, then `adb shell am force-stop com.toohuman.recomp` without asking (thermals).
+4b. **Open the bench bridge screenshot** (`port/out/thor-logs/shots/<log>_bridge.png`, `_bridge2.png`) after every behavior change, and act on any `thor_bench.sh` small-screenshot warning before reading the numbers (Run 103au lost two runs to broken rendering read as a slowdown). Don't pass `--cool` for GPU-only runs or in-launch A/Bs.
 5. Analyze on matched segments (`digest --all --from/--to`, `window`), then write the `RUN_LOG.md` entry (Hypothesis → Measurement → Result → Verdict, quoting `window` lines), record the user's visual observation, update `memory-bank/activeContext.md` and `progress.md`, commit, and tag both repos `run-NNN`.
 
 ## Session breaks

@@ -8,8 +8,9 @@
 | Run 103 instrumentation | 🟡 (a) done: CP split + presenter timers (Run 103a, `run-103`), paint-path timers located H-PR1 (Run 103a-3, `run-103a3`); (e) answered; H-PR1 fixed by T-004 (Run 103p, `run-103p`); H-PR2 confirmed by T-005 (Run 103q, `run-103q`) and fixed by T-006 (Run 103r, `run-103r`); H-PC1/H-PC1b rejected and (b) done by T-007 (Run 103s, `run-103s`); (c) done by T-008 (Run 103t): H-UP1 confirmed; lock holder found by T-009 (Run 103u, `run-103u`): VFS missing-file lookups; H-VFS1 fixed by T-010 (Run 103v, `run-103v`); per-call counters compiled out by T-011 (Run 103w, `run-103w`, clean baseline); H-PC1c measured by T-012 (Run 103x, `run-103x`): c-c holds, H-PC1d (telemetry window on the CP thread) found; H-PC1d confirmed by T-013 (Run 103y, `run-103y`, same-build A/B); H-SD1 partly supported by T-014 (Run 103z, `run-103z`); drift confirmed as device state, fixed by a reboot (Run 103z-2, `run-103z2`); (d) `xfer` breakdown done by T-015 (Run 103aa, `run-103aa`); H-XF1 confirmed by T-016 (Run 103ab, `run-103ab`): real `xfer` 4.9 ms; next: session drift (+2.5 ms CP busy), attract unevenness, (d) |
 | 104 CP cost reduction (only if CP busy >30 ms) | Pending 103 |
 | 105 `xfer` reduction | Pending 103 |
-| 106 render-pass splits (coalescing A/B, then top forced-end call site) | Pending 103 |
+| 106 render-pass splits (coalescing A/B, then top forced-end call site) | Mostly answered: splits ~1 ms (T-031, Run 103ar); geometry pass is per-draw VS cost (Runs 103ak–103bi) |
 | 107 spike fix (spread uploads, cache converted indices; ~~persist `VkPipelineCache`~~ done in Run 103ac) | Pending 103(c) |
+| SPIR-V translator cost (VS ~10 ms, PS untested) | **Current focus** (plan in `activeContext.md`) |
 | 108+ visual trade-offs (separate runs) | After 104–107 |
 | M3 20-minute validation | Last |
 
@@ -72,5 +73,14 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-031 | Vertex upload-ahead in aligned blocks (cvar `shm_vertex_upload_block_kb`, default 0; `[port-shm-ahead]`), tag `R103ar-vtxblock`; Run 103ar: −0.9 ms GPU, H-SS3 partial | SDK (this commit), `run-103ar` |
 | T-032 | GPU gap attribution between timed sub-ranges (`[port-gpu-gap]`, `[port-gpu-gap-ev]`, cvar `perf_gpu_gap_dump_s`), sub-range cap 256; T-031 default on; tag `R103as-gpugap` | SDK (this commit), `run-103as` |
 | T-033 | Resolve → texture attribution (`[port-tex-load]`, `[port-tex-load-ev]`), tags `R103at-texres` / `R103at2-texres`; `thor_bench.sh` cleans up on kill | SDK (this commit), `run-103at` |
-| T-034 | Dump redundancy counter (`[port-dump]`, ~1 redundant/f), **reverted**; its build ran GPU 25–35% slower (Run 103au); tag `R103au2-nodump` after revert | SDK revert commit, `run-103au` |
+| T-034 | Dump redundancy counter (`[port-dump]`, ~1 redundant/f), **reverted**; the "25–35% slower build" (Run 103au) was broken rendering from T-031 (correction 2026-11-28); tag `R103au2-nodump` after revert | SDK revert commit, `run-103au` |
 | T-035 | **Probe** CPU memory streaming vs GPU (`R103av-probe-mem`, reverted; patch archived): +8.1 ms GPU at ~27 GB/s | `run-103av` |
+| Runs 103aw–103az | Playtests: broken bridge / missing sword with T-031 on, correct with it off (same flow, build, boot) | `run-103aw` … `run-103az` |
+| Run 103ba | Combat + boss playtest, T-031 off: no visual faults; boss arena 8,164 d/f, GPU ~71 ms | `run-103ba` |
+| — | T-031 default off (`shm_vertex_upload_block_kb` 64 → 0), tag `R103bb-t031off` (Run 103bb, gpu 47.9) | SDK `1affcc9`, `run-103bb` |
+| T-036 | T-031 stale-vertex fix (H-T31a), card written, **parked** (worth ~0.9 ms) | `tasks/active/` |
+| T-037–T-040 | **Probes** (reverted, patches archived): per-draw state, fragment scaling, state ladder, bare draws + `[port-draw-kind]` | `run-103bc` … `run-103bf` |
+| T-041 | **Probe** trivial VS: translated VS costs ~10 ms/f on the main RT (~3.3 µs/draw) | `run-103bg` |
+| T-042 | **Probe** VS strip: fetch ~4.4 ms (binding switch ~2.9), constants ~0.6, rest ~5.2 ms | `run-103bh`, `run-103bi` |
+| — | Audit `docs/AUDIT_2026_11_28.md` reviewed; RUN_LOG 103au/103av corrected; memory bank pruned; `thor_bench.sh` screenshot check | project (this commit) |
+
