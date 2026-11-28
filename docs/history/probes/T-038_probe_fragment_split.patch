@@ -1,0 +1,92 @@
+diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
+index 0d05e4b..9761213 100644
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -825,7 +825,7 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
+ CommandProcessor::~CommandProcessor() = default;
+ 
+ bool CommandProcessor::Initialize() {
+-  REXGPU_INFO("[port-build] build_tag=R103bb-t031off date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103bd-probe-frag date={} time={} up_telem={}", __DATE__,
+               __TIME__, PORT_UPLOAD_TELEMETRY);
+   // Initialize the gamma ramps to their default (linear) values - taken from
+   // what games set when starting with the sRGB (return value 1)
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index cfde023..4d0ede2 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -82,6 +82,11 @@ REXCVAR_DEFINE_BOOL(vulkan_xfer_pass_reuse, true, "GPU/Vulkan",
+                     "T-016: let guest draws continue inside an open transfer pass with the same "
+                     "framebuffer (false = end the transfer pass and begin the guest pass)");
+ 
++REXCVAR_DEFINE_INT32(probe_frag, 0, "GPU/Vulkan",
++                     "T-038 PROBE (never ship) on main-RT guest draws: 0 off, 1 empty scissor, "
++                     "2 scissor height halved, 3 scissor width and height halved, "
++                     "4 = 1 + first triangle only (read per draw)");
++
+ REXCVAR_DEFINE_BOOL(vulkan_elide_redundant_index_binds, false, "GPU/Vulkan",
+                     "T-027: skip vkCmdBindIndexBuffer when buffer, offset and type equal the last "
+                     "bind recorded in this submission's command buffer (read per draw)");
+@@ -236,6 +241,7 @@ bool s_ss_open_main = false;  // ... and it is a non-transfer main-RT (0x0C84000
+ bool s_ss_prev_pass_main = false;
+ uint32_t s_ss_pass_draws = 0;  // draws recorded in the open pass
+ uint32_t s_ss_pass_ord = 0;    // passes begun in the current frame
++uint64_t s_pf_applied = 0, s_pf_trunc = 0, s_pf_verts_before = 0;  // T-038 probe
+ uint32_t s_ss_sub_seq0 = 0;    // PortShmUseSeq() when the current submission opened
+ uint32_t s_ss_run_seq0 = 0;    // PortShmUseSeq() when the current run of main-RT passes began
+ uint32_t s_ss_frame = 2;       // frame number for s_ss_page_frame (0 = never)
+@@ -1220,6 +1226,10 @@ void PortPerfLogRpEndSites(float f_count) {
+       v[kRpSiteMemexport], v[kRpSiteReadbackResolve], v[kRpSiteSwap], v[kRpSiteOcclusion],
+       v[kRpSiteEndSubmission], v[kRpSitePrimBeginSub], v[kRpSiteRtBarrier], v[kRpSiteRtChange],
+       v[kRpSiteOther]);
++  REXGPU_INFO("[port-probe-frag] mode={} applied={:.1f}/f trunc={:.1f}/f verts_before={:.0f}/f",
++              REXCVAR_GET(probe_frag), std::exchange(vulkan::s_pf_applied, 0) / f_count,
++              std::exchange(vulkan::s_pf_trunc, 0) / f_count,
++              std::exchange(vulkan::s_pf_verts_before, 0) / f_count);  // T-038 (probe)
+   REXGPU_INFO("[port-perf-ib] elide={} binds={:.0f}/f elided={:.0f}/f",  // T-027
+               REXCVAR_GET(vulkan_elide_redundant_index_binds) ? 1 : 0,
+               std::exchange(vulkan::s_ib_binds, 0) / f_count,
+@@ -5713,11 +5723,33 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+     // T-016: guest draw landing in an open transfer pass.
+     if (in_render_pass_ && s_port_open_xfer_tag) PortXferGuestFor(s_port_open_xfer_tag).draws++;
+ 
++    // T-038 (probe): fragment / vertex ceilings on main-RT guest draws.
++    uint32_t port_draw_count = primitive_processing_result.host_draw_vertex_count;
++    if (s_ss_open_main && in_render_pass_ && !s_port_open_xfer_tag) {
++      const int32_t mode = REXCVAR_GET(probe_frag);
++      if (mode >= 1 && mode <= 4) {
++        VkRect2D r = dynamic_scissor_;
++        if (mode == 1 || mode == 4) {
++          r = {};
++        } else {
++          r.extent.height /= 2;
++          if (mode == 3) r.extent.width /= 2;
++        }
++        SetScissor(r);
++        ++s_pf_applied;
++        if (mode == 4) {
++          s_pf_verts_before += port_draw_count;
++          if (port_draw_count > 3) port_draw_count = 3;
++          ++s_pf_trunc;
++        }
++      }
++    }
++
+     // Draw.
+     if (primitive_processing_result.index_buffer_type ==
+             PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
+         shader_32bit_index_dma) {
+-      deferred_command_buffer_.CmdVkDraw(primitive_processing_result.host_draw_vertex_count, 1, 0, 0);
++      deferred_command_buffer_.CmdVkDraw(port_draw_count, 1, 0, 0);  // T-038
+     } else {
+       std::pair<VkBuffer, VkDeviceSize> index_buffer;
+       switch (primitive_processing_result.index_buffer_type) {
+@@ -5761,7 +5793,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+           s_ib_last_type = ib_type;
+         }
+       }
+-      deferred_command_buffer_.CmdVkDrawIndexed(primitive_processing_result.host_draw_vertex_count, 1,
++      deferred_command_buffer_.CmdVkDrawIndexed(port_draw_count, 1,  // T-038
+                                                 0, 0, 0);
+     }
+ 

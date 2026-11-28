@@ -77,6 +77,7 @@ Every run strictly adheres to:
 | **103ba** | User playtest incl. combat + boss arena, `R103au2-nodump`, **T-031 off** (device toml) | `toohuman_095.1.log` + `toohuman_095.log` (rotated at 00:06), 23:58–00:11, session FAST | Bridge/combat 00:00–00:06: p50 **50.0**, gpu 45–56, 4,200–4,600 d/f. Green area 00:07–00:08: p50 **33.3**, gpu 33.0, 2,242 d/f. Boss arena 00:09–00:11: p50 **66.8** (p90 84), gpu **70.7**, **8,164 d/f** | 25 new pipelines in all (11 at 00:07, 14 at 00:09); 7 of them in spike frames at 00:09, 6 frames ≥100 ms in that minute, none after | **No visual faults reported with T-031 off.** Boss-arena "hitchiness": a burst of pipeline compiles on entry (00:09), then a steady GPU-bound 15 fps (67/83 ms alternation). GPU time grows with draws (~8.7 µs per draw). New heavy-scene save: play time 01:14:05 |
 | **103bb** | Default flip: `R103bb-t031off`, `shm_vertex_upload_block_kb` default 64 → **0**; default toml | `toohuman_096.log`: `0.1b` Bridge Idle, 21 windows, session FAST (menu 126.4, attract 146.7, idle cp_idle 6.0) | p50 **49.9** / gpu **47.9** / busy 27.7 at 4,305 d/f | `[port-shm-ahead] block_kb=0 widened=0/f`; 0 `VK_ERROR` / validation | **Smoke check passed:** new tag loaded, T-031 off without any toml line, bridge and sword render correctly. GPU +0.9 ms against T-031 on (47.0, Run 103ax), as expected. Fix investigation: T-036 |
 | **103bc** | **Probe** (`R103bc-probe-ds`, T-037, never shipped; reverted, patch archived): per-draw state ceilings on main-RT guest passes, in-launch A/B `probe_draw_state=0,1,2,3` | `toohuman_097.log`: `0.1b` Bridge Idle, 18/16/16/18 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A **48.1** · B no fragments **36.8** · C B + pipelines once **35.2** · D no main-RT draws **25.7**. Main-RT gpu: 27.65 / 17.43 / 15.65 / 0.20 | `applied=3231/f` (B, C); C `pipe_kept=186/f`, `pipe_skipped=1802/f` (draws that ran on a skipped pipeline); D `draw_skipped` ≈ main-RT draws | **Main-RT draws = 27.5 ms of GPU per frame: fragments ~10.2 ms (37%), pipeline switches ~1.8 ms (H-PS1 partial, not the lever), remaining per-draw (vertices + per-draw fixed + constants) ~15.4 ms (~4.8 µs/draw).** B's p50 is 33.6 at gpu 36.8: ~11 ms of GPU cut reaches 30 fps on the bridge |
+| **103bd** | **Probe** (`R103bd-probe-frag`, T-038, never shipped; reverted, patch archived): fragment pixel-count scaling + vertex work on main-RT guest draws, in-launch A/B `probe_frag=0,1,2,3,4` | `toohuman_098.1.log` + `toohuman_098.log` (rotated at 00:49:17; merged as `toohuman_098.full.log`): `0.1b` Bridge Idle, 12/12/16/17/13 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A **48.2** · B no fragments **36.9** · C ½ pixels **43.1** · D ¼ pixels **39.5** · E no fragments + 1 triangle **34.9**. Main-RT gpu: 27.92 / 17.49 / 23.27 / 20.05 / 15.46 | `applied=3231/f` in B–E; E `trunc=3231.1/f verts_before=2113428` | **H-FR1 supported:** the fragment saving scales with pixels (½ → 45%, ¼ → 75% of the 10.4 ms). **H-VX1 partial:** vertex work 2.0 ms. **Left: ~15.5 ms main-RT GPU with no pixels and no vertices = ~4.8 µs fixed cost per draw** (3,231 draws/f), the biggest lever |
 
 ## Detailed Run Reports
 
@@ -1939,6 +1940,28 @@ Every run strictly adheres to:
     1. **fragments, ~10 ms** (is it pixel count / MSAA / bandwidth, or shader ALU?)
     2. **per-draw ~15 ms** (vertex work vs fixed per-draw cost vs constants)
   - Next: a fragment ceiling sweep (half-area scissor = pixel-count scaling, MSAA 1x, trivial pixel shader) and a per-draw split (one triangle + no fragments vs no fragments).
+
+### Run 103bd: Probe, Fragment Pixel Scaling and Vertex Work (`R103bd-probe-frag`, T-038)
+- **Context:** **probe**, user-approved ("Run it", 2026-11-28); never shipped; reverted (patch `docs/history/probes/T-038_probe_fragment_split.patch`); the Thor is back on `R103bb-t031off`. Card `tasks/done/T-038-probe-fragment-split.md`. Run: `thor_bench.sh probefrag --tag R103bd-probe-frag --attract 10 --cool --ab "probe_frag=0,1,2,3,4" --toml "perf_rp_seq_period_s = 2"`. The log rotated at 5 MB (`toohuman_098.1.log` + `toohuman_098.log`), so the bench's own summary saw only the last 4 windows. Analysis uses the merged `toohuman_098.full.log`. The user saw glitches in the menu: expected, since the arms cycle from the first stats window.
+- **Measurement (bridge windows ≥ 4,300 d/f, settle dropped; main-RT from `rpseq --by-arm`):**
+
+| arm | windows | p50 | frame gpu | main-RT gpu (n) | main-RT saving vs A |
+|---|---|---|---|---|---|
+| A off | 12 | 50.1 | 48.2 | 27.92 (12) | — |
+| B no fragments | 12 | 33.5 | 36.9 | 17.49 (13) | 10.43 |
+| C ½ pixels (scissor height /2) | 16 | 49.5 | 43.1 | 23.27 (17) | 4.65 (45% of B's) |
+| D ¼ pixels (width and height /2) | 17 | 34.0 | 39.5 | 20.05 (17) | 7.87 (75%) |
+| E B + first triangle only | 13 | 33.2 | 34.9 | 15.46 (14) | 12.46 (vertex work 2.03 beyond B) |
+
+- **Result:**
+  - Fragment cost is proportional to the pixels drawn (½ → 45%, ¼ → 75% of the saving; both inside the ±25% rule), ~10.4 ms of main-RT GPU at full area.
+  - Vertex work is ~2.0 ms.
+  - With no pixels and ~no vertices, the main-RT draws still cost **15.46 ms ≈ 4.8 µs per draw** (3,231 draws/f).
+- **Verdict:**
+  - H-FR1 **supported**: render resolution and MSAA sample count are fill levers. Every halving of pixels ≈ −5 ms frame GPU; this needs your call on visuals.
+  - H-VX1 **partial** (2.0 ms).
+  - **The fixed per-draw cost (~15.5 ms) is the biggest single lever and it is visually invariant if it can be cut.** Pipeline switches are ~1.8 ms of it (Run 103bc); constants rebinds ≤ ~1.1 µs/bind (Run 103ao).
+  - Next: a stacked "state ladder" probe on top of arm E: constants once → + texture sets once → + dynamic state once. It shows which recorded state carries the ~4.8 µs/draw.
 
 ## Audit 2026-11-02: Re-verification of Runs 067–093
 
