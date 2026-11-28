@@ -1502,7 +1502,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..ae36676 100644
+index a744375..46a1c0e 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -2263,7 +2263,7 @@ index a744375..ae36676 100644
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103as-gpugap date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103at-texres date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
@@ -2617,7 +2617,7 @@ index a744375..ae36676 100644
    for (int n = 0; n < 6; n++) {
      if (cpu_mask & (1 << n)) {
        if (graphics_system_) {
-@@ -958,6 +1766,330 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
+@@ -958,6 +1766,331 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
    uint32_t frontbuffer_height = reader->ReadAndSwap<uint32_t>();
    reader->AdvanceRead((count - 4) * sizeof(uint32_t));
  
@@ -2830,6 +2830,7 @@ index a744375..ae36676 100644
 +        PortVblLogWindow(f_count);       // T-012
 +        PortDcbLogWindow(f_count);       // T-026
 +        PortShmSplitLogWindow(f_count);  // T-030
++        PortTexLoadLogWindow(f_count);   // T-033
 +#if defined(__linux__) || defined(__ANDROID__)
 +        PortSysSamplerKick(window_sec);  // T-013
 +        {
@@ -2948,7 +2949,7 @@ index a744375..ae36676 100644
    IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
  
    ++counter_;
-@@ -989,6 +2121,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -989,6 +2122,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
  
    bool is_memory = (wait_info & 0x10) != 0;
  
@@ -2960,7 +2961,7 @@ index a744375..ae36676 100644
    bool matched = false;
    do {
      uint32_t value = 0;
-@@ -1030,15 +2167,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1030,15 +2168,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
          break;
      }
      if (!matched) {
@@ -2982,7 +2983,7 @@ index a744375..ae36676 100644
          rex::thread::SyncMemory();
          ReturnFromWait();
  
-@@ -1052,6 +2189,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1052,6 +2190,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
      }
    } while (!matched);
  
@@ -3000,7 +3001,7 @@ index a744375..ae36676 100644
    return true;
  }
  
-@@ -1291,82 +2439,86 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
+@@ -1291,82 +2440,86 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
    // when true, render conditionally based on query result
    // uint32_t viz_use = viz_query_condition & 0x100;
  
@@ -3402,7 +3403,7 @@ index 1774f97..b5aa225 100644
      builder_->addMemberName(type_struct_per_vertex, output_per_vertex_member_clip_distance_,
                              "gl_ClipDistance");
 diff --git a/src/graphics/pipeline/texture/cache.cpp b/src/graphics/pipeline/texture/cache.cpp
-index 76f5600..c4b4022 100644
+index 76f5600..d108e5a 100644
 --- a/src/graphics/pipeline/texture/cache.cpp
 +++ b/src/graphics/pipeline/texture/cache.cpp
 @@ -19,6 +19,8 @@
@@ -3414,7 +3415,23 @@ index 76f5600..c4b4022 100644
  #include <rex/graphics/pipeline/texture/info.h>
  #include <rex/graphics/pipeline/texture/util.h>
  #include <rex/graphics/register_file.h>
-@@ -573,6 +575,7 @@ void TextureCache::RequestTextures(uint32_t used_texture_mask) {
+@@ -446,6 +448,15 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
+   // not up to date anymore.
+   texture.MakeUpToDateAndWatch(global_critical_region_.Acquire());
+   texture.LogAction("Loaded");
++  {  // T-033
++    const uint32_t port_bytes = pending_load.load_base ? texture.GetGuestBaseSize()
++                                                       : texture.GetGuestMipsSize();
++    const uint32_t port_page = pending_load.load_base ? texture_key.base_page : texture_key.mip_page;
++    PortTexLoadNote(port_page, texture_key.GetWidth(), texture_key.height_minus_1 + 1,
++                    uint32_t(texture_key.format), texture_key.tiled, port_bytes,
++                    pending_load.load_base, pending_load.load_mips,
++                    uint32_t(TextureKey::Hasher()(texture_key)));
++  }
+ 
+   return true;
+ }
+@@ -573,6 +584,7 @@ void TextureCache::RequestTextures(uint32_t used_texture_mask) {
      for (const PendingSharedMemoryRange& pending_range : pending_shared_memory_ranges) {
        pending_shared_memory_range_pairs.emplace_back(pending_range.start, pending_range.length);
      }
@@ -3422,7 +3439,7 @@ index 76f5600..c4b4022 100644
      batched_shared_memory_request_succeeded = shared_memory().RequestRanges(
          pending_shared_memory_range_pairs.data(), pending_shared_memory_range_pairs.size());
    }
-@@ -892,7 +895,12 @@ bool TextureCache::LoadTextureData(Texture& texture) {
+@@ -892,7 +904,12 @@ bool TextureCache::LoadTextureData(Texture& texture) {
    for (size_t i = 0; i < pending_range_count; ++i) {
      pending_range_pairs[i] = std::make_pair(pending_ranges[i].start, pending_ranges[i].length);
    }
@@ -3438,10 +3455,10 @@ index 76f5600..c4b4022 100644
  
 diff --git a/src/graphics/port_upload_stats.h b/src/graphics/port_upload_stats.h
 new file mode 100644
-index 0000000..d7e77dd
+index 0000000..cc2107c
 --- /dev/null
 +++ b/src/graphics/port_upload_stats.h
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,144 @@
 +/**
 + * T-008 (Run 103(c)): shared-memory upload and index-conversion counters.
 + * Private to librexgpu-xenos (src/, not include/). Instrumentation only.
@@ -3493,6 +3510,16 @@ index 0000000..d7e77dd
 +void PortShmLastInvalidRun(uint32_t& lo, uint32_t& hi);
 +// T-031: window counters of widened vertex requests (reset on read).
 +void PortShmAheadTake(uint64_t& widened, uint64_t& up_pages, uint64_t& req_pages);
++// T-033: resolve -> texture attribution. Resolves stamp their destination bytes with the current
++// frame; texture loads ask how much of their source a resolve wrote this / last frame.
++void PortResolveStamp(uint32_t byte_start, uint32_t byte_len);
++void PortResolveFrameAdvance();  // guest frame end (vulkan EndSubmission)
++// Returns 4 KB units of the range resolve-written this frame / the previous frame / earlier.
++void PortResolveAge(uint32_t byte_start, uint32_t byte_len, uint32_t& this_frame,
++                    uint32_t& prev_frame, uint32_t& older);
++void PortTexLoadNote(uint32_t base_page, uint32_t width, uint32_t height, uint32_t format,
++                     uint32_t tiled, uint32_t bytes, bool base, bool mips, uint32_t key_hash);
++void PortTexLoadLogWindow(float f_count);
 +// Pages in [page_first, page_first + page_count) (in units of 1 << page_log2) last stamped after seq.
 +uint32_t PortShmPagesUsedSince(uint32_t page_first, uint32_t page_count, uint32_t page_log2,
 +                               uint32_t seq);
@@ -3627,18 +3654,21 @@ index d49e9c3..25e37ab 100644
            "PrimitiveProcessor: Failed to request index buffer 0x{:08X}, 0x{:X} "
            "bytes needed, in the shared memory",
 diff --git a/src/graphics/shared_memory.cpp b/src/graphics/shared_memory.cpp
-index ec0df7c..197265f 100644
+index ec0df7c..feb6559 100644
 --- a/src/graphics/shared_memory.cpp
 +++ b/src/graphics/shared_memory.cpp
-@@ -11,6 +11,7 @@
+@@ -10,7 +10,10 @@
+  */
  
  #include <algorithm>
++#include <chrono>
++#include <vector>
  #include <cstring>
 +#include <string>
  #include <utility>
  
  #include <rex/assert.h>
-@@ -19,9 +20,186 @@
+@@ -19,9 +22,288 @@
  #include <rex/graphics/shared_memory.h>
  #include <rex/math.h>
  #include <rex/memory.h>
@@ -3703,6 +3733,108 @@ index ec0df7c..197265f 100644
 +  widened = std::exchange(s_ahead_widened, 0);
 +  up_pages = std::exchange(s_ahead_up_pages, 0);
 +  req_pages = std::exchange(s_ahead_req_pages, 0);
++}
++// T-033: resolve destination stamps (frame number per 4 KB unit; 0 = never). CP thread only.
++static uint32_t s_res_frame[SharedMemory::kBufferSize >> 12];
++static uint32_t s_res_cur_frame = 2;
++void PortResolveStamp(uint32_t byte_start, uint32_t byte_len) {
++  if (!byte_len || byte_start >= SharedMemory::kBufferSize) return;
++  const uint32_t u0 = byte_start >> 12;
++  const uint32_t u1 = std::min<uint32_t>(uint32_t((uint64_t(byte_start) + byte_len - 1) >> 12) + 1,
++                                         SharedMemory::kBufferSize >> 12);
++  std::fill(s_res_frame + u0, s_res_frame + u1, s_res_cur_frame);
++}
++void PortResolveAge(uint32_t byte_start, uint32_t byte_len, uint32_t& this_frame,
++                    uint32_t& prev_frame, uint32_t& older) {
++  this_frame = prev_frame = older = 0;
++  if (!byte_len || byte_start >= SharedMemory::kBufferSize) return;
++  const uint32_t u0 = byte_start >> 12;
++  const uint32_t u1 = std::min<uint32_t>(uint32_t((uint64_t(byte_start) + byte_len - 1) >> 12) + 1,
++                                         SharedMemory::kBufferSize >> 12);
++  for (uint32_t u = u0; u < u1; ++u) {
++    const uint32_t f = s_res_frame[u];
++    if (!f) continue;
++    if (f == s_res_cur_frame) ++this_frame;
++    else if (f + 1 == s_res_cur_frame) ++prev_frame;
++    else ++older;
++  }
++}
++// T-033: texture loads per window and one frame's list.
++struct PortTexLoadEv {
++  uint32_t base_page, w, h, fmt, tiled, bytes, res_this, res_prev, res_old, units, key_hash;
++  bool base, mips;
++};
++static std::vector<PortTexLoadEv> s_tl_frame;
++static std::vector<uint32_t> s_tl_prev_keys;  // sorted key hashes loaded in the previous frame
++struct PortTexLoadWin {
++  uint64_t frames = 0, loads = 0, bytes = 0, from_res_this = 0, bytes_res_this = 0,
++           from_res_prev = 0, from_res_old = 0, from_cpu = 0, same_key_prev = 0;
++};
++static PortTexLoadWin s_tl_win;
++static std::chrono::steady_clock::time_point s_tl_next_dump{};
++void PortTexLoadNote(uint32_t base_page, uint32_t width, uint32_t height, uint32_t format,
++                     uint32_t tiled, uint32_t bytes, bool base, bool mips, uint32_t key_hash) {
++  PortTexLoadEv e{};
++  e.base_page = base_page;
++  e.w = width;
++  e.h = height;
++  e.fmt = format;
++  e.tiled = tiled;
++  e.bytes = bytes;
++  e.base = base;
++  e.mips = mips;
++  e.key_hash = key_hash;
++  e.units = (bytes + 4095) >> 12;
++  PortResolveAge(base_page << 12, bytes, e.res_this, e.res_prev, e.res_old);
++  PortTexLoadWin& w = s_tl_win;
++  ++w.loads;
++  w.bytes += bytes;
++  if (e.res_this) {
++    ++w.from_res_this;
++    w.bytes_res_this += bytes;
++  } else if (e.res_prev) {
++    ++w.from_res_prev;
++  } else if (e.res_old) {
++    ++w.from_res_old;
++  } else {
++    ++w.from_cpu;
++  }
++  if (std::binary_search(s_tl_prev_keys.begin(), s_tl_prev_keys.end(), key_hash)) ++w.same_key_prev;
++  s_tl_frame.push_back(e);
++}
++void PortResolveFrameAdvance() {
++  ++s_tl_win.frames;
++  const auto now = std::chrono::steady_clock::now();
++  if (!s_tl_frame.empty() && now >= s_tl_next_dump) {
++    s_tl_next_dump = now + std::chrono::seconds(10);
++    REXGPU_INFO("[port-tex-load-ev] frame={} loads={}", s_res_cur_frame, s_tl_frame.size());
++    for (size_t i = 0; i < s_tl_frame.size(); ++i) {
++      const PortTexLoadEv& e = s_tl_frame[i];
++      REXGPU_INFO(
++          "[port-tex-load-ev] frame={} k={} addr=0x{:08X} {}x{} fmt={} tiled={} kb={} base={} "
++          "mips={} units={} res_this={} res_prev={} res_old={} key={:08x}",
++          s_res_cur_frame, i, e.base_page << 12, e.w, e.h, e.fmt, e.tiled, e.bytes >> 10,
++          e.base ? 1 : 0, e.mips ? 1 : 0, e.units, e.res_this, e.res_prev, e.res_old, e.key_hash);
++    }
++  }
++  s_tl_prev_keys.clear();
++  for (const auto& e : s_tl_frame) s_tl_prev_keys.push_back(e.key_hash);
++  std::sort(s_tl_prev_keys.begin(), s_tl_prev_keys.end());
++  s_tl_frame.clear();
++  ++s_res_cur_frame;
++}
++void PortTexLoadLogWindow(float f_count) {
++  PortTexLoadWin& w = s_tl_win;
++  if (f_count > 0.0f) {
++    const float f = f_count;
++    REXGPU_INFO(
++        "[port-tex-load] loads={:.1f}/f kb/f={:.0f} | src resolve_this_frame={:.1f}/f "
++        "({:.0f} kb/f) resolve_prev_frame={:.1f}/f resolve_older={:.1f}/f cpu={:.1f}/f | "
++        "same_key_as_prev_frame={:.1f}/f",
++        w.loads / f, w.bytes / 1024.0 / f, w.from_res_this / f, w.bytes_res_this / 1024.0 / f,
++        w.from_res_prev / f, w.from_res_old / f, w.from_cpu / f, w.same_key_prev / f);
++  }
++  w = PortTexLoadWin{};
 +}
 +static uint32_t s_inv_run_lo = 0, s_inv_run_hi = 0;
 +void PortShmLastInvalidRun(uint32_t& lo, uint32_t& hi) {
@@ -3825,7 +3957,7 @@ index ec0df7c..197265f 100644
  SharedMemory::SharedMemory(memory::Memory& memory) : memory_(memory) {
    page_size_log2_ = rex::log2_ceil(uint32_t(rex::memory::page_size()));
  }
-@@ -291,8 +469,15 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
+@@ -291,8 +573,15 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
    uint32_t valid_block_first = valid_page_first >> 6;
    uint32_t valid_block_last = valid_page_last >> 6;
  
@@ -3842,7 +3974,7 @@ index ec0df7c..197265f 100644
  
      for (uint32_t i = valid_block_first; i <= valid_block_last; ++i) {
        uint64_t valid_bits = UINT64_MAX;
-@@ -309,9 +494,14 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
+@@ -309,9 +598,14 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
    }
  
    if (memory_invalidation_callback_handle_) {
@@ -3857,7 +3989,7 @@ index ec0df7c..197265f 100644
    }
  }
  
-@@ -342,6 +532,28 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -342,6 +636,28 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
      return true;
    }
  
@@ -3886,7 +4018,7 @@ index ec0df7c..197265f 100644
    // Some texture or buffer is empty, for example - safe to draw in this case.
    std::vector<std::pair<uint32_t, uint32_t>> merged_ranges;
    merged_ranges.reserve(count);
-@@ -354,6 +566,15 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -354,6 +670,15 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
      if (start > kBufferSize || (kBufferSize - start) < length) {
        return false;
      }
@@ -3902,7 +4034,7 @@ index ec0df7c..197265f 100644
      merged_ranges.emplace_back(start, length);
    }
    if (merged_ranges.empty()) {
-@@ -404,7 +625,13 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -404,7 +729,13 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
      upload_ranges_.emplace_back(page_start, page_count);
    };
    {
@@ -3917,7 +4049,7 @@ index ec0df7c..197265f 100644
      for (const std::pair<uint32_t, uint32_t>& range : merged_ranges) {
        uint32_t page_first = range.first >> page_size_log2_;
        uint32_t page_last = (range.first + range.second - 1) >> page_size_log2_;
-@@ -453,6 +680,19 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -453,6 +784,19 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
          append_upload_range(range_start, page_last + 1 - range_start);
        }
      }
@@ -3937,7 +4069,7 @@ index ec0df7c..197265f 100644
    }
  
    COUNT_profile_set("gpu/shared_memory/request_ranges_count", uint32_t(count));
-@@ -461,11 +701,16 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -461,11 +805,16 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
    COUNT_profile_set("gpu/shared_memory/request_ranges_upload_count",
                      uint32_t(upload_ranges_.size()));
  
@@ -3994,7 +4126,7 @@ index 305380e..b4d4f5b 100644
    }
  
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
-index 001f36b..e9377d7 100644
+index 001f36b..cfde023 100644
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
 @@ -11,9 +11,11 @@
@@ -7365,15 +7497,16 @@ index 001f36b..e9377d7 100644
      current_submission_wait_stage_masks_.clear();
      for (VkSemaphore semaphore : current_submission_wait_semaphores_) {
        submissions_in_flight_semaphores_.emplace_back(submission_current, semaphore);
-@@ -5449,6 +7248,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5449,6 +7248,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
        shared_memory_->SetSystemPageBlocksValidWithGpuDataWritten();
      }
      frame_open_ = false;
 +    rex::graphics::PortShmSplitFrameEnd();  // T-030
++    rex::graphics::PortResolveFrameAdvance();  // T-033
      // Submission already closed now, so minus 1.
      closed_frame_submissions_[(frame_current_++) % kMaxFramesInFlight] = GetCurrentSubmission() - 1;
  
-@@ -6419,8 +8219,6 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6419,8 +8220,6 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferCount) - 1;
    assert_zero(current_constant_buffers_up_to_date_ & ~kAllConstantBuffersMask);
    if ((current_constant_buffers_up_to_date_ & kAllConstantBuffersMask) != kAllConstantBuffersMask) {
@@ -7382,7 +7515,7 @@ index 001f36b..e9377d7 100644
      size_t uniform_buffer_alignment =
          size_t(vulkan_device->properties().minUniformBufferOffsetAlignment);
      // System constants.
-@@ -6536,6 +8334,32 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6536,6 +8335,32 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        current_constant_buffers_up_to_date_ |= UINT32_C(1)
                                                << SpirvShaderTranslator::kConstantBufferFetch;
      }
@@ -7415,7 +7548,7 @@ index 001f36b..e9377d7 100644
    }
  
    // Textures and samplers.
-@@ -6559,32 +8383,14 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6559,32 +8384,14 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      sampler_count_pixel = 0;
      texture_count_pixel = 0;
    }
@@ -7454,7 +7587,7 @@ index 001f36b..e9377d7 100644
      for (const VulkanShader::TextureBinding& texture_binding : textures_vertex) {
        VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
        descriptor_image_info.imageView = texture_cache_->GetActiveBindingOrNullImageView(
-@@ -6596,7 +8402,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6596,7 +8403,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      }
    }
    size_t vertex_sampler_image_info_offset = descriptor_write_image_info_.size();
@@ -7463,7 +7596,7 @@ index 001f36b..e9377d7 100644
      for (const std::pair<VulkanTextureCache::SamplerParameters, VkSampler>& sampler_pair :
           current_samplers_vertex_) {
        VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
-@@ -6604,7 +8410,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6604,7 +8411,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      }
    }
    size_t pixel_texture_image_info_offset = descriptor_write_image_info_.size();
@@ -7472,7 +7605,7 @@ index 001f36b..e9377d7 100644
      for (const VulkanShader::TextureBinding& texture_binding : *textures_pixel) {
        VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
        descriptor_image_info.imageView = texture_cache_->GetActiveBindingOrNullImageView(
-@@ -6616,7 +8422,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6616,7 +8423,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      }
    }
    size_t pixel_sampler_image_info_offset = descriptor_write_image_info_.size();
@@ -7481,7 +7614,7 @@ index 001f36b..e9377d7 100644
      for (const std::pair<VulkanTextureCache::SamplerParameters, VkSampler>& sampler_pair :
           current_samplers_pixel_) {
        VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
-@@ -6624,6 +8430,90 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6624,6 +8431,90 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      }
    }
  
@@ -7572,7 +7705,7 @@ index 001f36b..e9377d7 100644
    // Write the new descriptor sets.
  
    // Consecutive bindings updated via a single VkWriteDescriptorSet must have
-@@ -6636,6 +8526,8 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6636,6 +8527,8 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
    assert_not_zero(current_graphics_descriptor_set_values_up_to_date_ &
                    (UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetSharedMemoryAndEdram));
    // Constant buffers.
@@ -7581,7 +7714,7 @@ index 001f36b..e9377d7 100644
    if (!(current_graphics_descriptor_set_values_up_to_date_ &
          (UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants))) {
      VkDescriptorSet constants_descriptor_set;
-@@ -6644,7 +8536,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6644,7 +8537,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        constants_transient_descriptors_free_.pop_back();
      } else {
        VkDescriptorPoolSize constants_descriptor_count;
@@ -7590,7 +7723,7 @@ index 001f36b..e9377d7 100644
        constants_descriptor_count.descriptorCount = SpirvShaderTranslator::kConstantBufferCount;
        constants_descriptor_set = transient_descriptor_allocator_uniform_buffer_.Allocate(
            descriptor_set_layout_constants_, &constants_descriptor_count, 1);
-@@ -6656,6 +8548,11 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6656,6 +8549,11 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      // Consecutive bindings updated via a single VkWriteDescriptorSet must have
      // identical stage flags, but for the constants they vary.
      for (uint32_t i = 0; i < SpirvShaderTranslator::kConstantBufferCount; ++i) {
@@ -7602,7 +7735,7 @@ index 001f36b..e9377d7 100644
        VkWriteDescriptorSet& write_constants = write_descriptor_sets[write_descriptor_set_count++];
        write_constants.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
        write_constants.pNext = nullptr;
-@@ -6663,9 +8560,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6663,9 +8561,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        write_constants.dstBinding = i;
        write_constants.dstArrayElement = 0;
        write_constants.descriptorCount = 1;
@@ -7614,7 +7747,7 @@ index 001f36b..e9377d7 100644
        write_constants.pTexelBufferView = nullptr;
      }
      write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants;
-@@ -6677,8 +8574,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6677,8 +8575,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      VkWriteDescriptorSet* write_textures =
          write_descriptor_sets.data() + write_descriptor_set_count;
      uint32_t texture_descriptor_set_write_count = WriteTransientTextureBindings(
@@ -7624,7 +7757,7 @@ index 001f36b..e9377d7 100644
          descriptor_write_image_info_.data() + vertex_texture_image_info_offset,
          descriptor_write_image_info_.data() + vertex_sampler_image_info_offset, write_textures);
      if (!texture_descriptor_set_write_count) {
-@@ -6688,14 +8584,25 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6688,14 +8585,25 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetTexturesVertex;
      current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetTexturesVertex] =
          write_textures[0].dstSet;
@@ -7652,7 +7785,7 @@ index 001f36b..e9377d7 100644
          descriptor_write_image_info_.data() + pixel_texture_image_info_offset,
          descriptor_write_image_info_.data() + pixel_sampler_image_info_offset, write_textures);
      if (!texture_descriptor_set_write_count) {
-@@ -6705,11 +8612,24 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6705,11 +8613,24 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetTexturesPixel;
      current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetTexturesPixel] =
          write_textures[0].dstSet;
@@ -7677,7 +7810,7 @@ index 001f36b..e9377d7 100644
    }
    // Only make valid if all descriptor sets have been allocated and written
    // successfully.
-@@ -6729,11 +8649,16 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6729,11 +8650,16 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
    while (rex::bit_scan_forward(descriptor_sets_remaining, &descriptor_set_index)) {
      uint32_t descriptor_set_mask_tzcnt =
          rex::tzcnt(~(descriptor_sets_remaining | ((UINT32_C(1) << descriptor_set_index) - 1)));
@@ -8609,7 +8742,7 @@ index cdbedae..1b0cbd8 100644
      DeferredCommandBuffer& command_buffer = command_processor_.deferred_command_buffer();
  
 diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
-index 0298f06..40647ec 100644
+index 0298f06..3486dea 100644
 --- a/src/graphics/vulkan/render_target_cache.cpp
 +++ b/src/graphics/vulkan/render_target_cache.cpp
 @@ -15,6 +15,8 @@
@@ -9023,7 +9156,7 @@ index 0298f06..40647ec 100644
            }
          }
          if (!direct_resolved) {
-@@ -1188,109 +1558,121 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+@@ -1188,109 +1558,125 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
          }
        }
  
@@ -9155,6 +9288,10 @@ index 0298f06..40647ec 100644
 +          copy_dest_committed = shared_memory.RequestRange(resolve_info.copy_dest_extent_start,
 +                                                           resolve_info.copy_dest_extent_length);
 +        }
++        if (copy_dest_committed) {  // T-033
++          PortResolveStamp(resolve_info.copy_dest_extent_start,
++                           resolve_info.copy_dest_extent_length);
++        }
 +        if (!copy_dest_committed) {
 +          REXGPU_ERROR(
 +              "VulkanRenderTargetCache: Failed to obtain the resolve destination "
@@ -9245,7 +9382,7 @@ index 0298f06..40647ec 100644
          }
        }
      }
-@@ -1341,7 +1723,12 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+@@ -1341,7 +1727,12 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
            command_buffer.CmdVkPushConstants(resolve_fsi_clear_pipeline_layout_,
                                              VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                              sizeof(depth_clear_constants), &depth_clear_constants);
@@ -9259,7 +9396,7 @@ index 0298f06..40647ec 100644
            command_buffer.CmdVkDispatch(clear_group_count.first, clear_group_count.second, 1);
          }
          if (clear_color) {
-@@ -1361,7 +1748,12 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+@@ -1361,7 +1752,12 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
                  resolve_fsi_clear_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                  sizeof(color_clear_constants), &color_clear_constants);
            }
@@ -9273,7 +9410,7 @@ index 0298f06..40647ec 100644
            command_buffer.CmdVkDispatch(clear_group_count.first, clear_group_count.second, 1);
          }
          MarkEdramBufferModified();
-@@ -1465,6 +1857,19 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
+@@ -1465,6 +1861,19 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
        std::memcpy(last_update_framebuffer_attachments_, depth_and_color_render_targets,
                    sizeof(last_update_framebuffer_attachments_));
        last_update_framebuffer_ = framebuffer;
@@ -9293,7 +9430,7 @@ index 0298f06..40647ec 100644
  
        // Transition the used render targets.
        for (uint32_t i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
-@@ -1478,6 +1883,11 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
+@@ -1478,6 +1887,11 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
          VkImageLayout rt_new_layout;
          VulkanRenderTarget::GetDrawUsage(i == 0, &rt_dst_stage_mask, &rt_dst_access_mask,
                                           &rt_new_layout);
@@ -9305,7 +9442,7 @@ index 0298f06..40647ec 100644
          command_processor_.PushImageMemoryBarrier(
              vulkan_rt.image(),
              ui::vulkan::util::InitializeSubresourceRange(
-@@ -1880,7 +2290,8 @@ RenderTargetCache::RenderTarget* VulkanRenderTargetCache::CreateRenderTarget(Ren
+@@ -1880,7 +2294,8 @@ RenderTargetCache::RenderTarget* VulkanRenderTargetCache::CreateRenderTarget(Ren
      image_create_info.samples = VkSampleCountFlagBits(uint32_t(1) << uint32_t(key.msaa_samples));
    }
    image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -9315,7 +9452,7 @@ index 0298f06..40647ec 100644
    image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
    image_create_info.queueFamilyIndexCount = 0;
    image_create_info.pQueueFamilyIndices = nullptr;
-@@ -4648,7 +5059,12 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -4648,7 +5063,12 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
              host_depth_store_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
              uint32_t(offsetof(HostDepthStoreConstants, rectangle)),
              sizeof(host_depth_store_rectangle_constant), &host_depth_store_rectangle_constant);
@@ -9329,7 +9466,7 @@ index 0298f06..40647ec 100644
          command_buffer.CmdVkDispatch(group_count_x, group_count_y, 1);
          MarkEdramBufferModified();
        }
-@@ -4964,6 +5380,29 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -4964,6 +5384,29 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
  
        // Perform the transfers for the render target.
  
@@ -9359,7 +9496,7 @@ index 0298f06..40647ec 100644
        command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
            transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth);
  
-@@ -5270,13 +5709,21 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -5270,13 +5713,21 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
                                                        transfer_stencil_bit);
              }
              command_buffer.CmdVkDraw(transfer_vertex_count, 1, 0, 0);
@@ -9381,7 +9518,7 @@ index 0298f06..40647ec 100644
        command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
            transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth);
        VkClearAttachment resolve_clear_attachment;
-@@ -5971,52 +6418,18 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
+@@ -5971,52 +6422,18 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
    return pipeline;
  }
  
@@ -9444,7 +9581,7 @@ index 0298f06..40647ec 100644
  }
  
  bool VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base, uint32_t dump_row_length_used,
-@@ -6135,7 +6548,12 @@ bool VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base, uint32_t dum
+@@ -6135,7 +6552,12 @@ bool VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base, uint32_t dum
                                            sizeof(uint32_t) * kDumpPushConstantOffsets,
                                            sizeof(last_offsets), &last_offsets);
        }
@@ -9458,7 +9595,7 @@ index 0298f06..40647ec 100644
        command_buffer.CmdVkDispatch(
            (draw_resolution_scale_x() *
                 (xenos::kEdramTileWidthSamples >> uint32_t(rt_key.Is64bpp())) *
-@@ -6152,4 +6570,20 @@ bool VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base, uint32_t dum
+@@ -6152,4 +6574,20 @@ bool VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base, uint32_t dum
    return all_pipelines_available;
  }
  
