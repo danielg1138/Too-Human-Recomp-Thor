@@ -24,11 +24,12 @@ set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 LABEL="${1:?usage: thor_bench.sh LABEL [options]}"; shift
-TAG=""; TOML_EXTRA=""; ATTRACT=60; IDLE=""; AB=""; AB_PERIOD=5; COOL=0; SESSION_ABORT=1; NO_LAUNCH=0; NO_LAUNCH_ATTACH=0
+TAG=""; TOML_EXTRA="log_max_file_size_mb = 64"; ATTRACT=60; IDLE=""; AB=""; AB_PERIOD=5; COOL=0; SESSION_ABORT=1; NO_LAUNCH=0; NO_LAUNCH_ATTACH=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --tag) TAG="$2"; shift 2 ;;
-    --toml) TOML_EXTRA="$2"; shift 2 ;;
+    --toml) TOML_EXTRA="$TOML_EXTRA
+$2"; shift 2 ;;
     --attract) ATTRACT="$2"; shift 2 ;;
     --idle) IDLE="$2"; shift 2 ;;
     --ab) AB="$2"; shift 2 ;;

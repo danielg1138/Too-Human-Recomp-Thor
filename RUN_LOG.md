@@ -78,6 +78,7 @@ Every run strictly adheres to:
 | **103bb** | Default flip: `R103bb-t031off`, `shm_vertex_upload_block_kb` default 64 → **0**; default toml | `toohuman_096.log`: `0.1b` Bridge Idle, 21 windows, session FAST (menu 126.4, attract 146.7, idle cp_idle 6.0) | p50 **49.9** / gpu **47.9** / busy 27.7 at 4,305 d/f | `[port-shm-ahead] block_kb=0 widened=0/f`; 0 `VK_ERROR` / validation | **Smoke check passed:** new tag loaded, T-031 off without any toml line, bridge and sword render correctly. GPU +0.9 ms against T-031 on (47.0, Run 103ax), as expected. Fix investigation: T-036 |
 | **103bc** | **Probe** (`R103bc-probe-ds`, T-037, never shipped; reverted, patch archived): per-draw state ceilings on main-RT guest passes, in-launch A/B `probe_draw_state=0,1,2,3` | `toohuman_097.log`: `0.1b` Bridge Idle, 18/16/16/18 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A **48.1** · B no fragments **36.8** · C B + pipelines once **35.2** · D no main-RT draws **25.7**. Main-RT gpu: 27.65 / 17.43 / 15.65 / 0.20 | `applied=3231/f` (B, C); C `pipe_kept=186/f`, `pipe_skipped=1802/f` (draws that ran on a skipped pipeline); D `draw_skipped` ≈ main-RT draws | **Main-RT draws = 27.5 ms of GPU per frame: fragments ~10.2 ms (37%), pipeline switches ~1.8 ms (H-PS1 partial, not the lever), remaining per-draw (vertices + per-draw fixed + constants) ~15.4 ms (~4.8 µs/draw).** B's p50 is 33.6 at gpu 36.8: ~11 ms of GPU cut reaches 30 fps on the bridge |
 | **103bd** | **Probe** (`R103bd-probe-frag`, T-038, never shipped; reverted, patch archived): fragment pixel-count scaling + vertex work on main-RT guest draws, in-launch A/B `probe_frag=0,1,2,3,4` | `toohuman_098.1.log` + `toohuman_098.log` (rotated at 00:49:17; merged as `toohuman_098.full.log`): `0.1b` Bridge Idle, 12/12/16/17/13 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A **48.2** · B no fragments **36.9** · C ½ pixels **43.1** · D ¼ pixels **39.5** · E no fragments + 1 triangle **34.9**. Main-RT gpu: 27.92 / 17.49 / 23.27 / 20.05 / 15.46 | `applied=3231/f` in B–E; E `trunc=3231.1/f verts_before=2113428` | **H-FR1 supported:** the fragment saving scales with pixels (½ → 45%, ¼ → 75% of the 10.4 ms). **H-VX1 partial:** vertex work 2.0 ms. **Left: ~15.5 ms main-RT GPU with no pixels and no vertices = ~4.8 µs fixed cost per draw** (3,231 draws/f), the biggest lever |
+| **103be** | **Probe** (`R103be-probe-ladder`, T-039, never shipped; reverted, patch archived): state ladder on main-RT guest draws, in-launch A/B `probe_ladder=0,1,2,3,4`; bench now sets `log_max_file_size_mb = 64` (no rotation) | `toohuman_099.log` (5.4 MB, one file): `0.1b` Bridge Idle, 12/14/16/16/13 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A **47.8** · B no px + 1 tri **34.6** · C + constants once **32.1** · D + textures once **32.0** · E + pipelines once **30.2**. Main-RT gpu: 27.69 / 15.74 / 13.01 / 12.99 / 11.06 | `const_skip=3093.5/f`, `tex_skip=1545.1/f`, E `pipe_kept=176.6/f pipe_skip=2253/f` | **Constants rebinds 2.7 ms, texture sets ~0, pipelines 1.9 ms. A bare draw (no pixels, 1 triangle, no state changes) still costs 11.06 ms / 3,231 = 3.4 µs.** Pre-set rule: E ≥ 10 ms → the draw call itself dominates |
 
 ## Detailed Run Reports
 
@@ -1962,6 +1963,35 @@ Every run strictly adheres to:
   - H-VX1 **partial** (2.0 ms).
   - **The fixed per-draw cost (~15.5 ms) is the biggest single lever and it is visually invariant if it can be cut.** Pipeline switches are ~1.8 ms of it (Run 103bc); constants rebinds ≤ ~1.1 µs/bind (Run 103ao).
   - Next: a stacked "state ladder" probe on top of arm E: constants once → + texture sets once → + dynamic state once. It shows which recorded state carries the ~4.8 µs/draw.
+
+### Run 103be: Probe, State Ladder on the Fixed Per-Draw Cost (`R103be-probe-ladder`, T-039)
+- **Context:** **probe**, user-approved ("Run the ladder", 2026-11-28); never shipped; reverted (patch `docs/history/probes/T-039_probe_state_ladder.patch`); the Thor is back on `R103bb-t031off`. Card `tasks/done/T-039-probe-state-ladder.md`. Run: `thor_bench.sh probeladder --tag R103be-probe-ladder --attract 10 --cool --ab "probe_ladder=0,1,2,3,4" --toml "perf_rp_seq_period_s = 2"` (`toohuman_099.log`). `thor_bench.sh` now always appends `log_max_file_size_mb = 64`; this 5.4 MB log didn't rotate.
+- **Measurement (bridge ≥ 4,300 d/f, settle dropped):**
+
+| arm | windows | p50 | frame gpu | main-RT gpu (n) | step |
+|---|---|---|---|---|---|
+| A off | 12 | 50.1 | 47.8 | 27.69 (12) | — |
+| B no pixels + 1 triangle | 14 | 33.2 | 34.6 | 15.74 (14) | −11.95 (= Run 103bd arm E) |
+| C + constants once | 16 | 33.2 | 32.1 | 13.01 (18) | **−2.73** |
+| D + texture sets once | 16 | 33.2 | 32.0 | 12.99 (16) | −0.02 |
+| E + pipelines once | 13 | 33.1 | 30.2 | 11.06 (14) | **−1.93** |
+
+- **Counters:** `const_skip=3093.5/f`; `tex_skip=1545.1/f` (D, E); E `pipe_kept=176.6/f pipe_skip=2253/f`.
+- **Result — main-RT GPU budget, bridge (27.7 ms):**
+  - fragments ~10.4 ms (scales with pixels, Run 103bd)
+  - vertices ~2.0 ms
+  - constants rebinds ~2.7 ms
+  - pipelines ~1.9 ms
+  - texture sets ~0
+  - **bare draws ~11.1 ms (3.4 µs each, 3,231/f)**
+- **Verdict:**
+  - The biggest piece is the draw call itself: no state changes, 3 vertices, no pixels. The rule's E ≥ 10 ms case.
+  - Hypotheses (not tested):
+    - (H-BD1) per-draw vertex-shader launch latency of the translated Xenos VS (shared-memory SSBO fetch + UBO constant reads) serializes draws
+    - (H-BD2) geometry-shader emulation (rectangle / quad / point lists) on part of the draws
+    - (H-BD3) per-draw cost of the driver's Direct mode
+  - Next measurements: per-draw counts of geometry-shader and primitive type in main-RT passes (instrumentation), then a trivial-vertex-shader probe.
+  - Visually invariant levers measured so far: constants (≤ 2.7) + pipelines (≤ 1.9).
 
 ## Audit 2026-11-02: Re-verification of Runs 067–093
 
