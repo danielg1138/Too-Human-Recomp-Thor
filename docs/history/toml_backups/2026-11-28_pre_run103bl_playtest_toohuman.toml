@@ -1,0 +1,23 @@
+# Too Human Recompiled Configuration (Ayn Thor Max - Adreno 740)
+protect_zero = false
+gpu_plugin = "xenos"
+fullscreen = true
+mnk_mode = false
+vsync = true
+host_present_from_non_ui_thread = true
+occlusion_query_enable = false
+vulkan_submit_on_primary_buffer_end = false
+vulkan_allow_present_mode_immediate = false
+vulkan_allow_present_mode_mailbox = false
+vulkan_allow_present_mode_fifo_relaxed = false
+vulkan_async_skip_incomplete_frames = false
+vulkan_pipeline_creation_threads = 2
+readback_memexport = false
+vulkan_readback_memexport = false
+audio_maxqframes = 48
+high_pixel_density = false
+depth_float24_convert_in_pixel_shader = false
+depth_float24_round = false
+native_2x_msaa = true
+game_data_root = "/sdcard/toohuman/extracted"
+user_data_root = "/sdcard/toohuman/user"

@@ -85,3 +85,5 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | — | Audit `docs/AUDIT_2026_11_28.md` reviewed; RUN_LOG 103au/103av corrected; memory bank pruned; `thor_bench.sh` screenshot check | project (this commit) |
 | T-043 | Driver shader stats per pipeline (`[port-pso-stats]`, cvar `vulkan_pipeline_stats`, `scripts/android/pso_stats.py`), `thor_bench.sh --compile-wait`, tag `R103bj-psostats`; Run 103bj: switch = 4 loads per dword, scratch rare | SDK (this commit), `run-103bj` |
 | T-044 | Shared-memory loads via non-uniform descriptor indexing (cvar `vulkan_shared_memory_nonuniform`, default off), tag `R103bk-shmnu`; Run 103bk: −2.0 ms GPU (2 pairs), VS texture reads ÷ 4 | SDK (this commit), `run-103bk` |
+| Run 103bl | User playtest T-044 on: "Looked fine"; boss GPU 63.3 (vs 70.6), boss CP busy 45–59 ms | `run-103bl` |
+| — | T-044 default on, tag `R103bm-shmnu-on` (Run 103bm, gpu 45.5) | SDK (this commit), `run-103bm` |

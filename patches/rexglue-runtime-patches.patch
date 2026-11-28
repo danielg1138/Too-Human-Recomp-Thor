@@ -1502,7 +1502,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..ef3a468 100644
+index a744375..afe31f1 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -2263,7 +2263,7 @@ index a744375..ef3a468 100644
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103bk-shmnu date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103bm-shmnu-on date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
@@ -12989,7 +12989,7 @@ index b94fe9e..0c40a4e 100644
  
    rex::InitLogging(log_config);
 diff --git a/src/ui/vulkan/vulkan_device.cpp b/src/ui/vulkan/vulkan_device.cpp
-index 8197bb4..33ef4c6 100644
+index 8197bb4..6dd67d5 100644
 --- a/src/ui/vulkan/vulkan_device.cpp
 +++ b/src/ui/vulkan/vulkan_device.cpp
 @@ -36,11 +36,28 @@ REXCVAR_DEFINE_BOOL(vulkan_require_geometry_shader, !REX_PLATFORM_MAC, "UI/Vulka
@@ -13006,8 +13006,8 @@ index 8197bb4..33ef4c6 100644
                      "allow fallback to solid fill for line/point polygon modes)")
      .lifecycle(rex::cvar::Lifecycle::kInitOnly);
  
-+REXCVAR_DEFINE_BOOL(vulkan_shared_memory_nonuniform, false, "UI/Vulkan",
-+                    "T-044: load from the split shared-memory SSBO array with non-uniform "
++REXCVAR_DEFINE_BOOL(vulkan_shared_memory_nonuniform, true, "UI/Vulkan",
++                    "T-044 (default on since Run 103bm): load from the split shared-memory SSBO array with non-uniform "
 +                    "descriptor indexing instead of a 4-way switch (needs "
 +                    "shaderStorageBufferArrayNonUniformIndexing)")
 +    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
