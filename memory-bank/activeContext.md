@@ -1,7 +1,7 @@
 # Active Context (update after every run)
 
 **As of:** 2026-11-27 (Claude Code is the primary agent; the Cline Plan/Act split is optional, see `.clinerules/10-workflow-roles.md`)
-**Last completed run:** Run 103an, index-bind elision A/B (card T-027, `toohuman_073`, build `R103an-ibelide` installed). See `RUN_LOG.md`.
+**Last completed run:** Run 103ao, probe P5 constants once per pass (card T-028, `toohuman_074`; probe reverted, Thor on `R103an-ibelide`). See `RUN_LOG.md`.
 **Deployed build:** Android jniLibs and the installed APK match SDK commit `995b324` (build `R103ac2-pcache`, tag `run-103ac`): everything through T-016 plus the persisted `VkPipelineCache` (T-017; device file `/sdcard/toohuman/user/cache/shaders/shareable/4D5307DE.fbo.vk.pcache`, 44 MB). Device `toohuman.toml` is the original.
 
 ## Where we are
@@ -34,7 +34,8 @@ Every 3D benchmark segment on the Thor is still **GPU-span-limited**. Latest num
 - 30 FPS needs GPU ≤30 ms: −18 ms idle, −30 to −34 ms combat. H-PR1 has to be fixed for any GPU win to reach the screen.
 
 ## Next step
-- **Run 103an (A/B, confirmed): H-DC2 rejected.** Eliding 2,847 redundant index binds/f (geometry pass 2,036 → 614) changed nothing (pass 15.85 vs 15.89 ms, gpu 48.0 = 48.0). Cvar `vulkan_elide_redundant_index_binds` stays, default off. Next: probe P5 (constants once per pass, H-DC1).
+- **Run 103ao (probe P5): H-DC1 partial.** Constants bound once per pass: geometry pass 12.83 → 10.65 ms (no-fragment arms), but the other main-RT passes grew +2.1 ms and frame GPU didn't drop (36.5 vs 36.9). ~5.2 µs/draw still unexplained. Open candidates: pipeline binds (401/pass), texture-set changes (286/pass), Direct-mode per-draw overhead (H-DM2). **Next: decide with the user between (a) a render-stage trace comparing per-draw cost in binned vs Direct main passes, (b) a pipeline-bind probe.** Thor runs `R103an-ibelide` (probe reverted).
+- **Run 103an (A/B, confirmed): H-DC2 rejected.** Eliding 2,847 redundant index binds/f (geometry pass 2,036 → 614) changed nothing (pass 15.85 vs 15.89 ms, gpu 48.0 = 48.0). Cvar `vulkan_elide_redundant_index_binds` stays, default off.
 - **Run 103am (confirmed, counter):** per geometry-pass draw the CP records one constants-set rebind (set 1, new dynamic offsets; 2,042/pass) and one index-buffer bind (2,036/pass, **1,435 byte-identical**), plus 401 pipeline binds and 279 texture-set changes; dynamic state ≈ 0. **Next (needs user OK): (a) elide redundant index-buffer binds (real fix, visually invariant, in-launch A/B); (b) probe P5: bind constants once per pass (H-DC1 ceiling).** Thor runs `R103am-dcb` (instrumentation kept).
 - **Run 103al (probe P4, same-launch A/B/C, confirmed): the geometry pass is per-draw/state-bound.** One triangle per draw (2.11 M → ~10 K vertices/f): 11.94 ms vs 13.09 with no fragments and 16.09 unprobed, so ≈ 5.8 µs GPU per draw for 2,065 draws; vertex shading ≤ ~1–4 ms, fill ~3 ms.
 - **Run 103ak (probe, same-launch A/B/C, confirmed): the ~16 ms geometry pass is vertex/draw-bound.** No fragments: 15.88 → 13.19 ms (83%); half draws: 7.71 ms (49%); n = 16–18 dumps per arm. The 972-draw main pass is fill-bound (6.33 → 1.75 ms). MSAA/pixel-shader cuts would barely touch the geometry pass. Thor runs `R103aj-ab` again (probe reverted, patch `docs/history/probes/T-024_probe_geometry_pass_v2.patch`).

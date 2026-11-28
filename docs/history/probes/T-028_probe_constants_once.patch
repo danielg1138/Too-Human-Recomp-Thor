@@ -1,0 +1,106 @@
+diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
+index 10870a0..5c411d5 100644
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -824,7 +824,7 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
+ CommandProcessor::~CommandProcessor() = default;
+ 
+ bool CommandProcessor::Initialize() {
+-  REXGPU_INFO("[port-build] build_tag=R103an-ibelide date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103ao-probe-const date={} time={} up_telem={}", __DATE__,
+               __TIME__, PORT_UPLOAD_TELEMETRY);
+   // Initialize the gamma ramps to their default (linear) values - taken from
+   // what games set when starting with the sRGB (return value 1)
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index dfc86b0..3c9e48d 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -85,6 +85,10 @@ REXCVAR_DEFINE_BOOL(vulkan_elide_redundant_index_binds, false, "GPU/Vulkan",
+                     "T-027: skip vkCmdBindIndexBuffer when buffer, offset and type equal the last "
+                     "bind recorded in this submission's command buffer (read per draw)");
+ 
++REXCVAR_DEFINE_INT32(probe_geom_pass, 0, "GPU/Vulkan",
++                     "T-028 probe on every main-RT guest pass: 0 off, 1 empty scissor on its "
++                     "draws, 4 = 1 + bind the constants set only once per pass (read per draw)");
++
+ REXCVAR_DEFINE_INT32(perf_rp_seq_period_s, 10, "GPU/Vulkan",
+                      "T-019: print the ordered render-pass sequence of one frame ([port-rp-seq]) "
+                      "at most every N seconds (0 = off)");
+@@ -210,7 +214,18 @@ VkIndexType s_ib_last_type = VK_INDEX_TYPE_MAX_ENUM;
+ uint64_t s_ib_binds = 0, s_ib_elided = 0;
+ std::vector<PortRpRec> s_rp_seq_cur;
+ uint8_t s_rp_seq_last_end = 0xFF;  // end site of the most recent render-pass end
++// T-028 (probe P5, from T-024): every main-RT guest pass is probed.
++constexpr uint32_t kPortGeoMainKey = 0x0C84000u;
++bool s_geo_pass_main = false;    // the open pass is a main-RT guest pass
++bool s_geo_const_bound = false;  // a constants-set bind was recorded in the open pass
++uint64_t s_geo_passes = 0, s_geo_applied = 0, s_geo_const_kept = 0, s_geo_const_skipped = 0;
++inline bool PortGeoIsMainGuest(uint32_t key) {
++  return key != 0xFFFFFFFFu && !PortIsXferTag(key) && (key & 0x03FFFFFFu) == kPortGeoMainKey;
++}
+ void PortRpSeqBegin(uint32_t key, VkExtent2D ext) {
++  s_geo_pass_main = PortGeoIsMainGuest(key);  // T-028
++  s_geo_const_bound = false;
++  if (s_geo_pass_main && REXCVAR_GET(probe_geom_pass) > 0) ++s_geo_passes;
+   if (REXCVAR_GET(perf_rp_seq_period_s) <= 0 || s_rp_seq_cur.size() >= kPortRpSeqMax) return;
+   PortRpRec r;
+   r.rt_key = key;
+@@ -220,6 +235,7 @@ void PortRpSeqBegin(uint32_t key, VkExtent2D ext) {
+   s_rp_seq_cur.push_back(r);
+ }
+ void PortRpSeqEnd(uint8_t site) {
++  s_geo_pass_main = false;  // T-028
+   s_rp_seq_last_end = site;
+   if (!s_rp_seq_cur.empty() && s_rp_seq_cur.back().end_site == 0xFF) {
+     s_rp_seq_cur.back().end_site = site;
+@@ -971,6 +987,12 @@ void PortPerfLogRpEndSites(float f_count) {
+       v[kRpSiteMemexport], v[kRpSiteReadbackResolve], v[kRpSiteSwap], v[kRpSiteOcclusion],
+       v[kRpSiteEndSubmission], v[kRpSitePrimBeginSub], v[kRpSiteRtBarrier], v[kRpSiteRtChange],
+       v[kRpSiteOther]);
++  REXGPU_INFO("[port-probe-geo] mode={} passes={:.1f}/f applied={:.1f}/f const_kept={:.1f}/f "
++              "const_skipped={:.1f}/f",  // T-028 (probe)
++              REXCVAR_GET(probe_geom_pass), std::exchange(vulkan::s_geo_passes, 0) / f_count,
++              std::exchange(vulkan::s_geo_applied, 0) / f_count,
++              std::exchange(vulkan::s_geo_const_kept, 0) / f_count,
++              std::exchange(vulkan::s_geo_const_skipped, 0) / f_count);
+   REXGPU_INFO("[port-perf-ib] elide={} binds={:.0f}/f elided={:.0f}/f",  // T-027
+               REXCVAR_GET(vulkan_elide_redundant_index_binds) ? 1 : 0,
+               std::exchange(vulkan::s_ib_binds, 0) / f_count,
+@@ -5268,6 +5290,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+     // T-016: guest draw landing in an open transfer pass.
+     if (in_render_pass_ && s_port_open_xfer_tag) PortXferGuestFor(s_port_open_xfer_tag).draws++;
+ 
++    // T-028 (probe P5): empty scissor on every main-RT guest draw (modes 1 and 4).
++    if (s_geo_pass_main && in_render_pass_ && !s_port_open_xfer_tag) {
++      const int32_t mode = REXCVAR_GET(probe_geom_pass);
++      if (mode == 1 || mode == 4) {
++        VkRect2D empty_scissor = {};
++        SetScissor(empty_scissor);
++        ++s_geo_applied;
++      }
++    }
++
+     // Draw.
+     if (primitive_processing_result.index_buffer_type ==
+             PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
+@@ -8204,6 +8236,20 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+     bool includes_constants =
+         descriptor_set_index <= SpirvShaderTranslator::kDescriptorSetConstants &&
+         descriptor_set_mask_tzcnt > SpirvShaderTranslator::kDescriptorSetConstants;
++    // T-028 (probe P5, mode 4): in a main-RT guest pass, record only the first constants-only
++    // bind; later draws keep the first draw's constants (visuals wrong; empty scissor anyway).
++    if (includes_constants && descriptor_set_index == SpirvShaderTranslator::kDescriptorSetConstants &&
++        descriptor_set_mask_tzcnt - descriptor_set_index == 1 && s_geo_pass_main &&
++        !s_port_open_xfer_tag && REXCVAR_GET(probe_geom_pass) == 4) {
++      if (s_geo_const_bound) {
++        ++s_geo_const_skipped;
++        if (descriptor_set_mask_tzcnt >= 32) break;
++        descriptor_sets_remaining &= ~((UINT32_C(1) << descriptor_set_mask_tzcnt) - 1);
++        continue;
++      }
++      s_geo_const_bound = true;
++      ++s_geo_const_kept;
++    }
+     deferred_command_buffer_.CmdVkBindDescriptorSets(
+         VK_PIPELINE_BIND_POINT_GRAPHICS,
+         current_guest_graphics_pipeline_layout_->GetPipelineLayout(), descriptor_set_index,

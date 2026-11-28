@@ -66,3 +66,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-025 | **Probe** P4, first triangle per main-RT draw, in-launch A/B/C (`R103al-probe-tri`, reverted; patch archived) | `run-103al` |
 | T-026 | Replayed-command counts per main-RT pass (`[port-perf-dcb]`), tag `R103am-dcb` | SDK `fda4a4d`, `run-103am` |
 | T-027 | Redundant index-bind elision, cvar `vulkan_elide_redundant_index_binds` (default off; no gain, Run 103an), tag `R103an-ibelide` | SDK `5ae3100`, `run-103an` |
+| T-028 | **Probe** P5, constants set bound once per main-RT pass (`R103ao-probe-const`, reverted; patch archived) | `run-103ao` |
