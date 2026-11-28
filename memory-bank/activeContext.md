@@ -79,3 +79,9 @@ _Delete each item once a RUN_LOG entry or card covers it._
 - **Save hygiene (since Run 103v):** the game rewrites all four save files when the bridge loads. Before a run, check the device save md5 against `docs/history/save_backups/2026-11-23_thor_pre_run103v/` (SaveGame0 `193a7ae9…`, UserProfile `21d7df65…`); after the run, restore it with `adb push docs/history/save_backups/2026-11-23_thor_pre_run103v/B13EBABEBABEBABE /sdcard/toohuman/user/`.
 - **Lid sensor slept the Thor again (Run 103v, 00:38:37, `reason=lid_switch`).** Check `adb logcat -d | grep SW_LID` when a run dies quietly.
 - **Tooling:** read Thor logs only through `scripts/android/thor_log.py` (`pull`, `digest --all --from/--to`, `window`, `grep`).
+
+## 2026-11-28 update (Runs 103aw–103bb)
+- **T-031 is OFF by default** (build `R103bb-t031off`, Run 103bb). With it on, user playtests drew Baldur's sword as a long dark line (Run 103ay); with it off, the same flow rendered correctly (Run 103az). The bench route never reproduced it. Next card: `tasks/active/T-036-t031-stale-vertex-fix.md` (hypothesis: widened, non-writable pages are marked valid without a write watch).
+- **Thor "SLOW" state:** reboot before playtests too, not only benches (Run 103aw: SLOW session + T-031 = heavily broken bridge, GPU ~68 ms).
+- **Combat playtest (Run 103ba, T-031 off):** no visual faults. Boss arena = new worst case (8,164 d/f, GPU ~71 ms, ~15 fps with 67/83 ms alternation; shader compiles only on entry). Green area reaches 30 fps (2,242 d/f). Heavy-scene save: `docs/history/save_backups/2026-11-28_thor_playtest_095/` (play time 01:14:05, gitignored).
+- Thor: `R103bb-t031off` installed, game stopped, bench save and original toml restored.
