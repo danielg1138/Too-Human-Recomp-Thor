@@ -1502,7 +1502,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..ed22329 100644
+index a744375..10870a0 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -2262,7 +2262,7 @@ index a744375..ed22329 100644
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103am-dcb date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103an-ibelide date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
@@ -3859,7 +3859,7 @@ index 305380e..b4d4f5b 100644
    }
  
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
-index 001f36b..5e1b848 100644
+index 001f36b..dfc86b0 100644
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
 @@ -11,6 +11,7 @@
@@ -3880,7 +3880,7 @@ index 001f36b..5e1b848 100644
  // Legacy backend compatibility aliases for shared readback controls.
  REXCVAR_DEFINE_BOOL(vulkan_readback_resolve, false, "GPU/Vulkan",
                      "Read render-to-texture results on the CPU")
-@@ -69,10 +73,922 @@ REXCVAR_DEFINE_BOOL(vulkan_dynamic_rendering, true, "GPU/Vulkan",
+@@ -69,10 +73,936 @@ REXCVAR_DEFINE_BOOL(vulkan_dynamic_rendering, true, "GPU/Vulkan",
                      "device (falls back to render passes otherwise)")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
@@ -3891,6 +3891,10 @@ index 001f36b..5e1b848 100644
 +REXCVAR_DEFINE_BOOL(vulkan_xfer_pass_reuse, true, "GPU/Vulkan",
 +                    "T-016: let guest draws continue inside an open transfer pass with the same "
 +                    "framebuffer (false = end the transfer pass and begin the guest pass)");
++
++REXCVAR_DEFINE_BOOL(vulkan_elide_redundant_index_binds, false, "GPU/Vulkan",
++                    "T-027: skip vkCmdBindIndexBuffer when buffer, offset and type equal the last "
++                    "bind recorded in this submission's command buffer (read per draw)");
 +
 +REXCVAR_DEFINE_INT32(perf_rp_seq_period_s, 10, "GPU/Vulkan",
 +                     "T-019: print the ordered render-pass sequence of one frame ([port-rp-seq]) "
@@ -4009,6 +4013,12 @@ index 001f36b..5e1b848 100644
 +  VkPipeline last_pipe = VK_NULL_HANDLE;
 +};
 +constexpr size_t kPortRpSeqMax = 512;
++// T-027: last index-buffer bind recorded in the current submission (one deferred command buffer
++// per submission, replayed once into a fresh VkCommandBuffer). CP thread only.
++VkBuffer s_ib_last_buffer = VK_NULL_HANDLE;
++VkDeviceSize s_ib_last_offset = 0;
++VkIndexType s_ib_last_type = VK_INDEX_TYPE_MAX_ENUM;
++uint64_t s_ib_binds = 0, s_ib_elided = 0;
 +std::vector<PortRpRec> s_rp_seq_cur;
 +uint8_t s_rp_seq_last_end = 0xFF;  // end site of the most recent render-pass end
 +void PortRpSeqBegin(uint32_t key, VkExtent2D ext) {
@@ -4772,6 +4782,10 @@ index 001f36b..5e1b848 100644
 +      v[kRpSiteMemexport], v[kRpSiteReadbackResolve], v[kRpSiteSwap], v[kRpSiteOcclusion],
 +      v[kRpSiteEndSubmission], v[kRpSitePrimBeginSub], v[kRpSiteRtBarrier], v[kRpSiteRtChange],
 +      v[kRpSiteOther]);
++  REXGPU_INFO("[port-perf-ib] elide={} binds={:.0f}/f elided={:.0f}/f",  // T-027
++              REXCVAR_GET(vulkan_elide_redundant_index_binds) ? 1 : 0,
++              std::exchange(vulkan::s_ib_binds, 0) / f_count,
++              std::exchange(vulkan::s_ib_elided, 0) / f_count);
 +}
 +}  // namespace rex::graphics
 +
@@ -4803,7 +4817,7 @@ index 001f36b..5e1b848 100644
  // glslang default built-in resource limits.
  constexpr TBuiltInResource kGlslangDefaultTBuiltInResource = {
      /* .maxLights = */ 32,
-@@ -624,6 +1540,8 @@ void VulkanCommandProcessor::InvalidateVertexBufferResidency(uint32_t vfetch_ind
+@@ -624,6 +1554,8 @@ void VulkanCommandProcessor::InvalidateVertexBufferResidency(uint32_t vfetch_ind
      return;
    }
    vertex_buffers_in_sync_[vfetch_index >> 6] &= ~(uint64_t(1) << (vfetch_index & 63));
@@ -4812,7 +4826,7 @@ index 001f36b..5e1b848 100644
  }
  
  void VulkanCommandProcessor::InvalidateVertexBufferResidencyRange(uint32_t first_vfetch,
-@@ -828,7 +1746,7 @@ bool VulkanCommandProcessor::SetupContext() {
+@@ -828,7 +1760,7 @@ bool VulkanCommandProcessor::SetupContext() {
    for (uint32_t i = 0; i < SpirvShaderTranslator::kConstantBufferCount; ++i) {
      VkDescriptorSetLayoutBinding& constants_binding = descriptor_set_layout_bindings_constants[i];
      constants_binding.binding = i;
@@ -4821,7 +4835,7 @@ index 001f36b..5e1b848 100644
      constants_binding.descriptorCount = 1;
      constants_binding.pImmutableSamplers = nullptr;
    }
-@@ -1893,6 +2811,8 @@ bool VulkanCommandProcessor::SetupContext() {
+@@ -1893,6 +2825,8 @@ bool VulkanCommandProcessor::SetupContext() {
    // Just not to expose uninitialized memory.
    std::memset(&system_constants_, 0, sizeof(system_constants_));
  
@@ -4830,7 +4844,7 @@ index 001f36b..5e1b848 100644
    return true;
  }
  
-@@ -1905,6 +2825,8 @@ void VulkanCommandProcessor::ShutdownContext() {
+@@ -1905,6 +2839,8 @@ void VulkanCommandProcessor::ShutdownContext() {
    const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
    const VkDevice device = vulkan_device->device();
  
@@ -4839,7 +4853,7 @@ index 001f36b..5e1b848 100644
    DestroyScratchBuffer();
  
    for (auto& readback_pair : readback_buffers_) {
-@@ -2272,8 +3194,7 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
+@@ -2272,8 +3208,7 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
  void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                                         uint32_t frontbuffer_height) {
    SCOPE_profile_cpu_f("gpu");
@@ -4849,7 +4863,7 @@ index 001f36b..5e1b848 100644
  
    if (!graphics_system_)
      return;
-@@ -2315,6 +3236,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2315,6 +3250,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
    VkImageView swap_texture_view = texture_cache_->RequestSwapTexture(
        frontbuffer_width_scaled, frontbuffer_height_scaled, frontbuffer_format,
        &frontbuffer_width_unscaled, &frontbuffer_height_unscaled, &swap_source_needs_rb_swap);
@@ -4857,7 +4871,7 @@ index 001f36b..5e1b848 100644
    if (swap_texture_view == VK_NULL_HANDLE) {
      REXGPU_ERROR("XELOG_GPU PRESENT: swap_texture_view=NULL");
      return;
-@@ -2395,24 +3317,34 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2395,24 +3331,34 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
            frontbuffer_width_scaled, frontbuffer_height_scaled);
      }
    }
@@ -4904,7 +4918,7 @@ index 001f36b..5e1b848 100644
          // In case the swap command is the only one in the frame.
          if (!BeginSubmission(true)) {
            return false;
-@@ -2567,7 +3499,10 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2567,7 +3513,10 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
                                      gamma_ramp_read_stage_mask, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                      VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                                      VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);
@@ -4916,7 +4930,7 @@ index 001f36b..5e1b848 100644
              VkBufferCopy gamma_ramp_buffer_copy;
              gamma_ramp_buffer_copy.srcOffset = gamma_ramp_upload_offset;
              gamma_ramp_buffer_copy.dstOffset = gamma_ramp_offset_in_frame;
-@@ -2625,7 +3560,10 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2625,7 +3574,10 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
                                     swap_fxaa_source_access_mask_, VK_ACCESS_SHADER_WRITE_BIT,
                                     swap_fxaa_source_layout_, VK_IMAGE_LAYOUT_GENERAL);
            }
@@ -4928,7 +4942,7 @@ index 001f36b..5e1b848 100644
  
            if (use_fxaa) {
              swap_fxaa_source_stage_mask_ = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-@@ -2678,6 +3616,8 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2678,6 +3630,8 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
            BindExternalComputePipeline(swap_apply_gamma_compute_pipeline);
            uint32_t group_count_x = (guest_output_width + 15) / 16;
            uint32_t group_count_y = (guest_output_height + 7) / 8;
@@ -4937,7 +4951,7 @@ index 001f36b..5e1b848 100644
            deferred_command_buffer_.CmdVkDispatch(group_count_x, group_count_y, 1);
  
            if (use_fxaa) {
-@@ -2688,7 +3628,10 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2688,7 +3642,10 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                                     VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -4949,7 +4963,7 @@ index 001f36b..5e1b848 100644
              swap_fxaa_source_stage_mask_ = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
              swap_fxaa_source_access_mask_ = VK_ACCESS_SHADER_READ_BIT;
              swap_fxaa_source_layout_ = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-@@ -2749,6 +3692,8 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2749,6 +3706,8 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
              BindExternalComputePipeline(swap_post_effect == SwapPostEffect::kFxaaExtreme
                                              ? swap_fxaa_extreme_pipeline_
                                              : swap_fxaa_pipeline_);
@@ -4958,7 +4972,7 @@ index 001f36b..5e1b848 100644
              deferred_command_buffer_.CmdVkDispatch(group_count_x, group_count_y, 1);
            }
  
-@@ -2839,7 +3784,10 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2839,7 +3798,10 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
  
            // End the current render pass before inserting barriers and starting
            // a new one, and insert the barrier.
@@ -4970,7 +4984,7 @@ index 001f36b..5e1b848 100644
  
            SwapFramebuffer& swap_framebuffer = swap_framebuffers_[swap_framebuffer_index];
            swap_framebuffer.last_submission = GetCurrentSubmission();
-@@ -2855,8 +3803,10 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2855,8 +3817,10 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
            render_pass_begin_info.renderArea.extent.height = guest_output_height;
            render_pass_begin_info.clearValueCount = 0;
            render_pass_begin_info.pClearValues = nullptr;
@@ -4981,7 +4995,7 @@ index 001f36b..5e1b848 100644
  
            VkViewport viewport;
            viewport.x = 0.0f;
-@@ -2906,6 +3856,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2906,6 +3870,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
  
            deferred_command_buffer_.CmdVkDraw(3, 1, 0, 0);
            deferred_command_buffer_.CmdVkEndRenderPass();
@@ -4989,7 +5003,7 @@ index 001f36b..5e1b848 100644
  
            // Insert the release barrier.
            PushImageMemoryBarrier(vulkan_context.image(), guest_output_subresource_range,
-@@ -2923,6 +3874,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2923,6 +3888,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
          EndSubmission(true);
          return true;
        });
@@ -4997,7 +5011,7 @@ index 001f36b..5e1b848 100644
  
    // End the frame even if did not present for any reason (the image refresher
    // was not called), to prevent leaking per-frame resources.
-@@ -3056,11 +4008,73 @@ bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
+@@ -3056,11 +4022,73 @@ bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
    SplitPendingBarrier();
    if (pending_barriers_.empty()) {
      if (force_end_render_pass) {
@@ -5072,7 +5086,7 @@ index 001f36b..5e1b848 100644
    for (auto it = pending_barriers_.cbegin(); it != pending_barriers_.cend(); ++it) {
      auto it_next = std::next(it);
      bool is_last = it_next == pending_barriers_.cend();
-@@ -3090,7 +4104,10 @@ bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
+@@ -3090,7 +4118,10 @@ bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
  
  void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
      VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer) {
@@ -5084,7 +5098,7 @@ index 001f36b..5e1b848 100644
    const ui::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
    bool use_dynamic_rendering =
        REXCVAR_GET(vulkan_dynamic_rendering) && vulkan_device->properties().dynamicRendering;
-@@ -3098,7 +4115,16 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+@@ -3098,7 +4129,16 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
    if (use_dynamic_rendering) {
      if (in_render_pass_ && current_framebuffer_ == framebuffer &&
          current_render_pass_ == VK_NULL_HANDLE) {
@@ -5102,7 +5116,7 @@ index 001f36b..5e1b848 100644
      }
    } else {
      if (current_render_pass_ == render_pass && current_framebuffer_ == framebuffer) {
-@@ -3107,6 +4133,9 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+@@ -3107,6 +4147,9 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
    }
  
    if (in_render_pass_) {
@@ -5112,7 +5126,7 @@ index 001f36b..5e1b848 100644
      if (use_dynamic_rendering) {
        deferred_command_buffer_.CmdVkEndRendering();
      } else {
-@@ -3117,6 +4146,10 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+@@ -3117,6 +4160,10 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
  
    current_render_pass_ = use_dynamic_rendering ? VK_NULL_HANDLE : render_pass;
    current_framebuffer_ = framebuffer;
@@ -5123,7 +5137,7 @@ index 001f36b..5e1b848 100644
  
    if (use_dynamic_rendering) {
      VkRenderingAttachmentInfo color_attachments[xenos::kMaxColorRenderTargets];
-@@ -3142,6 +4175,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+@@ -3142,6 +4189,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
      rendering_info.pDepthAttachment = has_depth ? &depth_attachment : nullptr;
      rendering_info.pStencilAttachment = has_stencil ? &stencil_attachment : nullptr;
      deferred_command_buffer_.CmdVkBeginRendering(&rendering_info);
@@ -5132,7 +5146,7 @@ index 001f36b..5e1b848 100644
    } else {
      VkRenderPassBeginInfo render_pass_begin_info;
      render_pass_begin_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-@@ -3157,6 +4192,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+@@ -3157,6 +4206,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
      render_pass_begin_info.pClearValues = nullptr;
      deferred_command_buffer_.CmdVkBeginRenderPass(&render_pass_begin_info,
                                                    VK_SUBPASS_CONTENTS_INLINE);
@@ -5141,7 +5155,7 @@ index 001f36b..5e1b848 100644
    }
    in_render_pass_ = true;
  }
-@@ -3164,7 +4201,10 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+@@ -3164,7 +4215,10 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
  void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
      VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
      VkImageView transfer_dest_view, bool transfer_dest_is_depth) {
@@ -5153,7 +5167,7 @@ index 001f36b..5e1b848 100644
    const ui::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
    bool use_dynamic_rendering =
        REXCVAR_GET(vulkan_dynamic_rendering) && vulkan_device->properties().dynamicRendering;
-@@ -3181,6 +4221,9 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+@@ -3181,6 +4235,9 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
    }
  
    if (in_render_pass_) {
@@ -5163,7 +5177,7 @@ index 001f36b..5e1b848 100644
      if (use_dynamic_rendering) {
        deferred_command_buffer_.CmdVkEndRendering();
      } else {
-@@ -3191,6 +4234,12 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+@@ -3191,6 +4248,12 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
  
    current_render_pass_ = use_dynamic_rendering ? VK_NULL_HANDLE : render_pass;
    current_framebuffer_ = framebuffer;
@@ -5176,7 +5190,7 @@ index 001f36b..5e1b848 100644
  
    if (use_dynamic_rendering) {
      VkRenderingAttachmentInfo color_attachment = {};
-@@ -3236,6 +4285,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+@@ -3236,6 +4299,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
      rendering_info.pDepthAttachment = transfer_dest_is_depth ? &depth_attachment : nullptr;
      rendering_info.pStencilAttachment = transfer_dest_is_depth ? &stencil_attachment : nullptr;
      deferred_command_buffer_.CmdVkBeginRendering(&rendering_info);
@@ -5185,7 +5199,7 @@ index 001f36b..5e1b848 100644
    } else {
      VkRenderPassBeginInfo render_pass_begin_info;
      render_pass_begin_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-@@ -3249,6 +4300,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+@@ -3249,6 +4314,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
      render_pass_begin_info.pClearValues = nullptr;
      deferred_command_buffer_.CmdVkBeginRenderPass(&render_pass_begin_info,
                                                    VK_SUBPASS_CONTENTS_INLINE);
@@ -5194,7 +5208,7 @@ index 001f36b..5e1b848 100644
    }
    in_render_pass_ = true;
  }
-@@ -3258,6 +4311,15 @@ void VulkanCommandProcessor::EndRenderPass() {
+@@ -3258,6 +4325,15 @@ void VulkanCommandProcessor::EndRenderPass() {
    if (!in_render_pass_) {
      return;
    }
@@ -5210,7 +5224,7 @@ index 001f36b..5e1b848 100644
    if (current_render_pass_ == VK_NULL_HANDLE) {
      deferred_command_buffer_.CmdVkEndRendering();
    } else {
-@@ -3594,6 +4656,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -3594,6 +4670,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
    SCOPE_profile_cpu_f("gpu");
  #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
  
@@ -5221,7 +5235,7 @@ index 001f36b..5e1b848 100644
    const RegisterFile& regs = *register_file_;
    (void)index_buffer_info;
    auto draw_fail = [&](const char* stage) {
-@@ -3620,6 +4686,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -3620,6 +4700,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
  
    const ui::vulkan::VulkanDevice::Properties& device_properties = GetVulkanDevice()->properties();
  
@@ -5230,7 +5244,7 @@ index 001f36b..5e1b848 100644
    memexport_ranges_.clear();
  
    // Vertex shader analysis.
-@@ -3628,7 +4696,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -3628,7 +4710,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
      // Always need a vertex shader.
      return draw_fail("missing_vertex_shader");
    }
@@ -5241,7 +5255,7 @@ index 001f36b..5e1b848 100644
    bool memexport_used_vertex = vertex_shader->memexport_eM_written() != 0;
    if (memexport_used_vertex) {
      if (!device_properties.vertexPipelineStoresAndAtomics) {
-@@ -3639,6 +4709,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -3639,6 +4723,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
      }
      draw_util::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
    }
@@ -5252,7 +5266,7 @@ index 001f36b..5e1b848 100644
  
    // Pixel shader analysis.
    bool primitive_polygonal = draw_util::IsPrimitivePolygonal(regs);
-@@ -3655,7 +4729,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -3655,7 +4743,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
      if (edram_mode == xenos::EdramMode::kColorDepth) {
        pixel_shader = static_cast<VulkanShader*>(active_pixel_shader());
        if (pixel_shader) {
@@ -5263,7 +5277,7 @@ index 001f36b..5e1b848 100644
          if (!draw_util::IsPixelShaderNeededWithRasterization(*pixel_shader, regs)) {
            pixel_shader = nullptr;
          }
-@@ -3695,6 +4771,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -3695,6 +4785,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
    VulkanShader::VulkanTranslation* vertex_shader_translation;
    VulkanShader::VulkanTranslation* pixel_shader_translation;
    bool memexport_writes_possible = memexport_used_vertex || memexport_used_pixel;
@@ -5271,7 +5285,7 @@ index 001f36b..5e1b848 100644
  
    // Two iterations because a submission (even the current one - in which case
    // it needs to be ended, and a new one must be started) may need to be awaited
-@@ -3703,13 +4780,20 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -3703,13 +4794,20 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
    // before the awaiting may be referencing objects destroyed by
    // CompletedSubmissionUpdated.
    for (uint32_t i = 0; i < 2; ++i) {
@@ -5296,7 +5310,7 @@ index 001f36b..5e1b848 100644
      }
      if (!primitive_processing_result.host_draw_vertex_count) {
        // Nothing to draw.
-@@ -3738,91 +4822,109 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -3738,91 +4836,109 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
      }
  
      // Shader modifications.
@@ -5484,7 +5498,7 @@ index 001f36b..5e1b848 100644
    }
  
    uint32_t normalized_color_mask =
-@@ -3835,13 +4937,19 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -3835,13 +4951,19 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
    uint32_t used_texture_mask =
        vertex_shader->GetUsedTextureMaskAfterTranslation() |
        (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
@@ -5508,7 +5522,7 @@ index 001f36b..5e1b848 100644
    }
  
    // Create the pipeline (for this, need the render pass from the render target
-@@ -3849,334 +4957,445 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -3849,334 +4971,458 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
    // textures.
    VkPipeline pipeline;
    void* pipeline_handle = nullptr;
@@ -5882,10 +5896,7 @@ index 001f36b..5e1b848 100644
 -      state.address = vfetch_constant.address;
 -      state.size = vfetch_constant.size;
 -      vertex_buffers_in_sync_[vfetch_index >> 6] |= vfetch_bit;
-+      memexport_extent_start = std::min(memexport_extent_start, memexport_range_base_bytes);
-+      memexport_extent_end =
-+          std::max(memexport_extent_end, memexport_range_base_bytes + memexport_range.size_bytes);
-     }
+-    }
 -  }
 -
 -  // Synchronize the memory pages backing memory scatter export streams, and
@@ -5899,7 +5910,10 @@ index 001f36b..5e1b848 100644
 -          "shared memory",
 -          memexport_range_base_bytes, memexport_range.size_bytes);
 -      return false;
--    }
++      memexport_extent_start = std::min(memexport_extent_start, memexport_range_base_bytes);
++      memexport_extent_end =
++          std::max(memexport_extent_end, memexport_range_base_bytes + memexport_range.size_bytes);
+     }
 -    memexport_extent_start = std::min(memexport_extent_start, memexport_range_base_bytes);
 -    memexport_extent_end =
 -        std::max(memexport_extent_end, memexport_range_base_bytes + memexport_range.size_bytes);
@@ -5910,9 +5924,21 @@ index 001f36b..5e1b848 100644
 -          "Failed to request full shared memory residency for unresolved "
 -          "memexport destinations");
 -      return false;
--    }
++    if (memexport_writes_possible && memexport_ranges_.empty()) {
++      bool port_mexp_all_ok;
++      {
++        PortShmCallerScope port_shm_caller(kShmCallerMemexport);  // T-008
++        port_mexp_all_ok = shared_memory_->RequestRange(0, SharedMemory::kBufferSize);
++      }
++      if (!port_mexp_all_ok) {
++        REXGPU_ERROR(
++            "Failed to request full shared memory residency for unresolved "
++            "memexport destinations");
++        return false;
++      }
+     }
 -  }
--
+ 
 -  ScratchBufferAcquisition guest_dma_index_scratch_buffer;
 -  if (primitive_processing_result.index_buffer_type ==
 -          PrimitiveProcessor::ProcessedIndexBufferType::kGuestDMA &&
@@ -5930,22 +5956,6 @@ index 001f36b..5e1b848 100644
 -          guest_dma_index_size, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
 -      if (guest_dma_index_scratch_buffer.buffer() == VK_NULL_HANDLE) {
 -        return draw_fail("guest_dma_index_scratch_buffer");
-+    if (memexport_writes_possible && memexport_ranges_.empty()) {
-+      bool port_mexp_all_ok;
-+      {
-+        PortShmCallerScope port_shm_caller(kShmCallerMemexport);  // T-008
-+        port_mexp_all_ok = shared_memory_->RequestRange(0, SharedMemory::kBufferSize);
-       }
-+      if (!port_mexp_all_ok) {
-+        REXGPU_ERROR(
-+            "Failed to request full shared memory residency for unresolved "
-+            "memexport destinations");
-+        return false;
-+      }
-+    }
- 
--      shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
--      SubmitBarriers(true);
 +    if (primitive_processing_result.index_buffer_type ==
 +            PrimitiveProcessor::ProcessedIndexBufferType::kGuestDMA &&
 +        !shader_32bit_index_dma && memexport_writes_possible) {
@@ -5963,7 +5973,47 @@ index 001f36b..5e1b848 100644
 +        if (guest_dma_index_scratch_buffer.buffer() == VK_NULL_HANDLE) {
 +          return draw_fail("guest_dma_index_scratch_buffer");
 +        }
++
++        shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
++        {
++          PortRpSiteScope port_rp_site(kRpSiteDmaIndex);  // T-007
++          SubmitBarriers(true);
++        }
++
++        VkBufferCopy guest_dma_index_copy_region = {};
++        guest_dma_index_copy_region.srcOffset = primitive_processing_result.guest_index_base;
++        guest_dma_index_copy_region.dstOffset = 0;
++        guest_dma_index_copy_region.size = guest_dma_index_size;
++        deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->buffer(),
++                                                 guest_dma_index_scratch_buffer.buffer(), 1,
++                                                 &guest_dma_index_copy_region);
++        PushBufferMemoryBarrier(
++            guest_dma_index_scratch_buffer.buffer(), 0, guest_dma_index_size,
++            guest_dma_index_scratch_buffer.GetStageMask(), VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
++            guest_dma_index_scratch_buffer.GetAccessMask(), VK_ACCESS_INDEX_READ_BIT);
++        guest_dma_index_scratch_buffer.SetStageMask(VK_PIPELINE_STAGE_VERTEX_INPUT_BIT);
++        guest_dma_index_scratch_buffer.SetAccessMask(VK_ACCESS_INDEX_READ_BIT);
+       }
++    }
  
++    // Insert the shared memory barrier if needed.
++    // TODO(Triang3l): Find some PM4 command that can be used for indication of
++    // when memexports should be awaited instead of inserting the barrier in Use
++    // every time if memory export was done in the previous draw?
++    if (memexport_extent_start < memexport_extent_end) {
++      shared_memory_->Use(
++          VulkanSharedMemory::Usage::kGuestDrawReadWrite,
++          std::make_pair(memexport_extent_start, memexport_extent_end - memexport_extent_start));
++    } else if (memexport_writes_possible) {
++      // Stream constants can be invalid or dynamic, making the exact destination
++      // unknown. Keep synchronization conservative similarly to D3D12 UAV
++      // handling for memexport-capable draws.
++      shared_memory_->Use(VulkanSharedMemory::Usage::kGuestDrawReadWrite,
++                          std::make_pair(0u, SharedMemory::kBufferSize));
++    } else {
+       shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
+-      SubmitBarriers(true);
+-
 -      VkBufferCopy guest_dma_index_copy_region = {};
 -      guest_dma_index_copy_region.srcOffset = primitive_processing_result.guest_index_base;
 -      guest_dma_index_copy_region.dstOffset = 0;
@@ -5996,12 +6046,8 @@ index 001f36b..5e1b848 100644
 -                        std::make_pair(0u, SharedMemory::kBufferSize));
 -  } else {
 -    shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
--  }
-+        shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
-+        {
-+          PortRpSiteScope port_rp_site(kRpSiteDmaIndex);  // T-007
-+          SubmitBarriers(true);
-+        }
++    }
+   }
  
 -  // After all commands that may dispatch, copy or insert barriers, submit
 -  // the barriers (may end the render pass), and (re)enter the render pass
@@ -6009,22 +6055,7 @@ index 001f36b..5e1b848 100644
 -  SubmitBarriersAndEnterRenderTargetCacheRenderPass(
 -      render_target_cache_->last_update_render_pass(),
 -      render_target_cache_->last_update_framebuffer());
-+        VkBufferCopy guest_dma_index_copy_region = {};
-+        guest_dma_index_copy_region.srcOffset = primitive_processing_result.guest_index_base;
-+        guest_dma_index_copy_region.dstOffset = 0;
-+        guest_dma_index_copy_region.size = guest_dma_index_size;
-+        deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->buffer(),
-+                                                 guest_dma_index_scratch_buffer.buffer(), 1,
-+                                                 &guest_dma_index_copy_region);
-+        PushBufferMemoryBarrier(
-+            guest_dma_index_scratch_buffer.buffer(), 0, guest_dma_index_size,
-+            guest_dma_index_scratch_buffer.GetStageMask(), VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
-+            guest_dma_index_scratch_buffer.GetAccessMask(), VK_ACCESS_INDEX_READ_BIT);
-+        guest_dma_index_scratch_buffer.SetStageMask(VK_PIPELINE_STAGE_VERTEX_INPUT_BIT);
-+        guest_dma_index_scratch_buffer.SetAccessMask(VK_ACCESS_INDEX_READ_BIT);
-+      }
-+    }
- 
+-
 -  // Draw.
 -  if (primitive_processing_result.index_buffer_type ==
 -          PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
@@ -6037,54 +6068,6 @@ index 001f36b..5e1b848 100644
 -        if (guest_dma_index_scratch_buffer.buffer() != VK_NULL_HANDLE) {
 -          index_buffer.first = guest_dma_index_scratch_buffer.buffer();
 -          index_buffer.second = 0;
--        } else {
--          index_buffer.first = shared_memory_->buffer();
--          index_buffer.second = primitive_processing_result.guest_index_base;
--        }
--        break;
--      case PrimitiveProcessor::ProcessedIndexBufferType::kHostConverted:
--        index_buffer = primitive_processor_->GetConvertedIndexBuffer(
--            primitive_processing_result.host_index_buffer_handle);
--        break;
--      case PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForAuto:
--      case PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForDMA:
--        index_buffer = primitive_processor_->GetBuiltinIndexBuffer(
--            primitive_processing_result.host_index_buffer_handle);
--        break;
--      default:
--        assert_unhandled_case(primitive_processing_result.index_buffer_type);
--        return draw_fail("unexpected_index_buffer_type");
-+    // Insert the shared memory barrier if needed.
-+    // TODO(Triang3l): Find some PM4 command that can be used for indication of
-+    // when memexports should be awaited instead of inserting the barrier in Use
-+    // every time if memory export was done in the previous draw?
-+    if (memexport_extent_start < memexport_extent_end) {
-+      shared_memory_->Use(
-+          VulkanSharedMemory::Usage::kGuestDrawReadWrite,
-+          std::make_pair(memexport_extent_start, memexport_extent_end - memexport_extent_start));
-+    } else if (memexport_writes_possible) {
-+      // Stream constants can be invalid or dynamic, making the exact destination
-+      // unknown. Keep synchronization conservative similarly to D3D12 UAV
-+      // handling for memexport-capable draws.
-+      shared_memory_->Use(VulkanSharedMemory::Usage::kGuestDrawReadWrite,
-+                          std::make_pair(0u, SharedMemory::kBufferSize));
-+    } else {
-+      shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
-     }
--    deferred_command_buffer_.CmdVkBindIndexBuffer(
--        index_buffer.first, index_buffer.second,
--        primitive_processing_result.host_index_format == xenos::IndexFormat::kInt16
--            ? VK_INDEX_TYPE_UINT16
--            : VK_INDEX_TYPE_UINT32);
--    deferred_command_buffer_.CmdVkDrawIndexed(primitive_processing_result.host_draw_vertex_count, 1,
--                                              0, 0, 0);
-   }
- 
--  // Invalidate textures in memexported memory and watch for changes.
--  if (!memexport_ranges_.empty()) {
--    for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
--      shared_memory_->RangeWrittenByGpu(memexport_range.base_address_dwords << 2,
--                                        memexport_range.size_bytes);
 +  {
 +    CoarsePerfTimer timer_draw(g_port_perf_draw_ns);
 +    // After all commands that may dispatch, copy or insert barriers, submit
@@ -6126,11 +6109,54 @@ index 001f36b..5e1b848 100644
 +          assert_unhandled_case(primitive_processing_result.index_buffer_type);
 +          return draw_fail("unexpected_index_buffer_type");
 +      }
-+      deferred_command_buffer_.CmdVkBindIndexBuffer(
-+          index_buffer.first, index_buffer.second,
-+          primitive_processing_result.host_index_format == xenos::IndexFormat::kInt16
-+              ? VK_INDEX_TYPE_UINT16
-+              : VK_INDEX_TYPE_UINT32);
++      {  // T-027: redundant index-buffer bind elision
++        const VkIndexType ib_type =
++            primitive_processing_result.host_index_format == xenos::IndexFormat::kInt16
++                ? VK_INDEX_TYPE_UINT16
++                : VK_INDEX_TYPE_UINT32;
++        const bool same = index_buffer.first == s_ib_last_buffer &&
++                          index_buffer.second == s_ib_last_offset && ib_type == s_ib_last_type;
++        ++s_ib_binds;
++        if (same && REXCVAR_GET(vulkan_elide_redundant_index_binds)) {
++          ++s_ib_elided;
+         } else {
+-          index_buffer.first = shared_memory_->buffer();
+-          index_buffer.second = primitive_processing_result.guest_index_base;
++          deferred_command_buffer_.CmdVkBindIndexBuffer(index_buffer.first, index_buffer.second,
++                                                        ib_type);
++          s_ib_last_buffer = index_buffer.first;
++          s_ib_last_offset = index_buffer.second;
++          s_ib_last_type = ib_type;
+         }
+-        break;
+-      case PrimitiveProcessor::ProcessedIndexBufferType::kHostConverted:
+-        index_buffer = primitive_processor_->GetConvertedIndexBuffer(
+-            primitive_processing_result.host_index_buffer_handle);
+-        break;
+-      case PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForAuto:
+-      case PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForDMA:
+-        index_buffer = primitive_processor_->GetBuiltinIndexBuffer(
+-            primitive_processing_result.host_index_buffer_handle);
+-        break;
+-      default:
+-        assert_unhandled_case(primitive_processing_result.index_buffer_type);
+-        return draw_fail("unexpected_index_buffer_type");
+-    }
+-    deferred_command_buffer_.CmdVkBindIndexBuffer(
+-        index_buffer.first, index_buffer.second,
+-        primitive_processing_result.host_index_format == xenos::IndexFormat::kInt16
+-            ? VK_INDEX_TYPE_UINT16
+-            : VK_INDEX_TYPE_UINT32);
+-    deferred_command_buffer_.CmdVkDrawIndexed(primitive_processing_result.host_draw_vertex_count, 1,
+-                                              0, 0, 0);
+-  }
+-
+-  // Invalidate textures in memexported memory and watch for changes.
+-  if (!memexport_ranges_.empty()) {
+-    for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
+-      shared_memory_->RangeWrittenByGpu(memexport_range.base_address_dwords << 2,
+-                                        memexport_range.size_bytes);
++      }
 +      deferred_command_buffer_.CmdVkDrawIndexed(primitive_processing_result.host_draw_vertex_count, 1,
 +                                                0, 0, 0);
 +    }
@@ -6255,7 +6281,7 @@ index 001f36b..5e1b848 100644
        }
      }
    }
-@@ -4188,6 +5407,7 @@ bool VulkanCommandProcessor::IssueDraw_MemexportReadbackFullPath(uint32_t total_
+@@ -4188,6 +5434,7 @@ bool VulkanCommandProcessor::IssueDraw_MemexportReadbackFullPath(uint32_t total_
    if (!total_size || memexport_ranges_.empty()) {
      return true;
    }
@@ -6263,7 +6289,7 @@ index 001f36b..5e1b848 100644
  
    const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
    const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
-@@ -4206,7 +5426,10 @@ bool VulkanCommandProcessor::IssueDraw_MemexportReadbackFullPath(uint32_t total_
+@@ -4206,7 +5453,10 @@ bool VulkanCommandProcessor::IssueDraw_MemexportReadbackFullPath(uint32_t total_
    }
  
    shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
@@ -6275,7 +6301,7 @@ index 001f36b..5e1b848 100644
  
    uint32_t readback_offset = 0;
    for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
-@@ -4331,7 +5554,10 @@ bool VulkanCommandProcessor::IssueDraw_MemexportReadbackFastPath(uint32_t total_
+@@ -4331,7 +5581,10 @@ bool VulkanCommandProcessor::IssueDraw_MemexportReadbackFastPath(uint32_t total_
    }
  
    shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
@@ -6287,7 +6313,7 @@ index 001f36b..5e1b848 100644
  
    uint32_t readback_offset = 0;
    for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
-@@ -4386,6 +5612,8 @@ bool VulkanCommandProcessor::IssueCopy() {
+@@ -4386,6 +5639,8 @@ bool VulkanCommandProcessor::IssueCopy() {
    SCOPE_profile_cpu_f("gpu");
  #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
  
@@ -6296,7 +6322,7 @@ index 001f36b..5e1b848 100644
    if (!BeginSubmission(true)) {
      return false;
    }
-@@ -4579,7 +5807,10 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
+@@ -4579,7 +5834,10 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
      dfn.vkUpdateDescriptorSets(device, 2, descriptor_writes, 0, nullptr);
  
      texture_cache_->UseScaledResolveBufferForRead();
@@ -6308,7 +6334,7 @@ index 001f36b..5e1b848 100644
  
      VkBufferMemoryBarrier pre_barrier = {};
      pre_barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-@@ -4612,6 +5843,8 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
+@@ -4612,6 +5870,8 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
      deferred_command_buffer_.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE,
                                                       resolve_downscale_pipeline_layout_, 0, 1,
                                                       &descriptor_set, 0, nullptr);
@@ -6317,7 +6343,7 @@ index 001f36b..5e1b848 100644
      deferred_command_buffer_.CmdVkDispatch(tile_count, 1, 1);
  
      VkBufferMemoryBarrier downscale_barrier = {};
-@@ -4635,7 +5868,10 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
+@@ -4635,7 +5895,10 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
                                               readback.buffers[write_index], 1, &readback_region);
    } else {
      shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
@@ -6329,7 +6355,7 @@ index 001f36b..5e1b848 100644
  
      VkBufferCopy readback_region = {};
      readback_region.srcOffset = written_address;
-@@ -4849,7 +6085,10 @@ bool VulkanCommandProcessor::BeginGuestOcclusionQuery(uint32_t sample_count_addr
+@@ -4849,7 +6112,10 @@ bool VulkanCommandProcessor::BeginGuestOcclusionQuery(uint32_t sample_count_addr
      return false;
    }
  
@@ -6341,7 +6367,7 @@ index 001f36b..5e1b848 100644
  
    DeferredCommandBuffer& command_buffer = deferred_command_buffer();
    command_buffer.CmdVkResetQueryPool(occlusion_query_pool_, host_index, 1);
-@@ -4874,7 +6113,10 @@ bool VulkanCommandProcessor::EndGuestOcclusionQuery(uint32_t sample_count_addres
+@@ -4874,7 +6140,10 @@ bool VulkanCommandProcessor::EndGuestOcclusionQuery(uint32_t sample_count_addres
      return false;
    }
  
@@ -6353,7 +6379,7 @@ index 001f36b..5e1b848 100644
  
    DeferredCommandBuffer& command_buffer = deferred_command_buffer();
    command_buffer.CmdVkEndQuery(occlusion_query_pool_, host_index);
-@@ -4970,9 +6212,13 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
+@@ -4970,9 +6239,13 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
      // defined by vkQueueSubmit additionally include in the first
      // synchronization scope all commands that occur earlier in submission
      // order."
@@ -6370,7 +6396,7 @@ index 001f36b..5e1b848 100644
      if (wait_result == VK_SUCCESS) {
        fences_awaited += await_submission - submission_completed_;
      } else {
-@@ -4986,8 +6232,12 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
+@@ -4986,8 +6259,12 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
    // submission themselves can be executed out of order, but Xenia serializes
    // that for simplicity.
    while (fences_awaited < fences_total) {
@@ -6385,7 +6411,7 @@ index 001f36b..5e1b848 100644
      if (fence_status != VK_SUCCESS) {
        if (fence_status == VK_ERROR_DEVICE_LOST) {
          device_lost_ = true;
-@@ -5016,6 +6266,8 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
+@@ -5016,6 +6293,8 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(uint64_t await_su
                                        submissions_in_flight_fences_awaited_end);
    submission_completed_ += fences_awaited;
  
@@ -6394,7 +6420,7 @@ index 001f36b..5e1b848 100644
    // Reclaim semaphores.
    while (!submissions_in_flight_semaphores_.empty()) {
      const auto& semaphore_submission = submissions_in_flight_semaphores_.front();
-@@ -5096,137 +6348,183 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -5096,137 +6375,186 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
    SCOPE_profile_cpu_f("gpu");
  #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
  
@@ -6524,6 +6550,9 @@ index 001f36b..5e1b848 100644
 +      // are fulfilled).
 +      deferred_command_buffer_.Reset();
 +      s_rp_seq_cur.clear();  // T-019
++      s_ib_last_buffer = VK_NULL_HANDLE;  // T-027: fresh command buffer, no index buffer bound
++      s_ib_last_offset = 0;
++      s_ib_last_type = VK_INDEX_TYPE_MAX_ENUM;
 +
 +      // Reset cached state of the command buffer.
 +      dynamic_viewport_update_needed_ = true;
@@ -6677,7 +6706,7 @@ index 001f36b..5e1b848 100644
  }
  
  bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
-@@ -5308,7 +6606,10 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5308,7 +6636,10 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
        active_occlusion_query_ = {};
      }
  
@@ -6689,7 +6718,7 @@ index 001f36b..5e1b848 100644
  
      pipeline_cache_->EndSubmission();
  
-@@ -5368,7 +6669,10 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5368,7 +6699,10 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
        sparse_memory_binds_.clear();
      }
  
@@ -6701,7 +6730,7 @@ index 001f36b..5e1b848 100644
  
      assert_false(command_buffers_writable_.empty());
      CommandBuffer command_buffer = command_buffers_writable_.back();
-@@ -5385,7 +6689,13 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5385,7 +6719,13 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
        REXGPU_ERROR("Failed to begin a Vulkan command buffer");
        return false;
      }
@@ -6716,7 +6745,7 @@ index 001f36b..5e1b848 100644
      if (dfn.vkEndCommandBuffer(command_buffer.buffer) != VK_SUCCESS) {
        REXGPU_ERROR("Failed to end a Vulkan command buffer");
        return false;
-@@ -5415,9 +6725,21 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5415,9 +6755,21 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
      }
      VkResult submit_result;
      {
@@ -6738,7 +6767,7 @@ index 001f36b..5e1b848 100644
      }
      if (submit_result != VK_SUCCESS) {
        REXGPU_ERROR("Failed to submit a Vulkan command buffer");
-@@ -5429,7 +6751,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5429,7 +6781,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
        }
        return false;
      }
@@ -6747,7 +6776,7 @@ index 001f36b..5e1b848 100644
      current_submission_wait_stage_masks_.clear();
      for (VkSemaphore semaphore : current_submission_wait_semaphores_) {
        submissions_in_flight_semaphores_.emplace_back(submission_current, semaphore);
-@@ -6419,8 +7741,6 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6419,8 +7771,6 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        (UINT32_C(1) << SpirvShaderTranslator::kConstantBufferCount) - 1;
    assert_zero(current_constant_buffers_up_to_date_ & ~kAllConstantBuffersMask);
    if ((current_constant_buffers_up_to_date_ & kAllConstantBuffersMask) != kAllConstantBuffersMask) {
@@ -6756,7 +6785,7 @@ index 001f36b..5e1b848 100644
      size_t uniform_buffer_alignment =
          size_t(vulkan_device->properties().minUniformBufferOffsetAlignment);
      // System constants.
-@@ -6536,6 +7856,32 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6536,6 +7886,32 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        current_constant_buffers_up_to_date_ |= UINT32_C(1)
                                                << SpirvShaderTranslator::kConstantBufferFetch;
      }
@@ -6789,7 +6818,7 @@ index 001f36b..5e1b848 100644
    }
  
    // Textures and samplers.
-@@ -6559,32 +7905,14 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6559,32 +7935,14 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      sampler_count_pixel = 0;
      texture_count_pixel = 0;
    }
@@ -6828,7 +6857,7 @@ index 001f36b..5e1b848 100644
      for (const VulkanShader::TextureBinding& texture_binding : textures_vertex) {
        VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
        descriptor_image_info.imageView = texture_cache_->GetActiveBindingOrNullImageView(
-@@ -6596,7 +7924,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6596,7 +7954,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      }
    }
    size_t vertex_sampler_image_info_offset = descriptor_write_image_info_.size();
@@ -6837,7 +6866,7 @@ index 001f36b..5e1b848 100644
      for (const std::pair<VulkanTextureCache::SamplerParameters, VkSampler>& sampler_pair :
           current_samplers_vertex_) {
        VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
-@@ -6604,7 +7932,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6604,7 +7962,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      }
    }
    size_t pixel_texture_image_info_offset = descriptor_write_image_info_.size();
@@ -6846,7 +6875,7 @@ index 001f36b..5e1b848 100644
      for (const VulkanShader::TextureBinding& texture_binding : *textures_pixel) {
        VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
        descriptor_image_info.imageView = texture_cache_->GetActiveBindingOrNullImageView(
-@@ -6616,7 +7944,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6616,7 +7974,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      }
    }
    size_t pixel_sampler_image_info_offset = descriptor_write_image_info_.size();
@@ -6855,7 +6884,7 @@ index 001f36b..5e1b848 100644
      for (const std::pair<VulkanTextureCache::SamplerParameters, VkSampler>& sampler_pair :
           current_samplers_pixel_) {
        VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
-@@ -6624,6 +7952,90 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6624,6 +7982,90 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      }
    }
  
@@ -6946,7 +6975,7 @@ index 001f36b..5e1b848 100644
    // Write the new descriptor sets.
  
    // Consecutive bindings updated via a single VkWriteDescriptorSet must have
-@@ -6636,6 +8048,8 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6636,6 +8078,8 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
    assert_not_zero(current_graphics_descriptor_set_values_up_to_date_ &
                    (UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetSharedMemoryAndEdram));
    // Constant buffers.
@@ -6955,7 +6984,7 @@ index 001f36b..5e1b848 100644
    if (!(current_graphics_descriptor_set_values_up_to_date_ &
          (UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants))) {
      VkDescriptorSet constants_descriptor_set;
-@@ -6644,7 +8058,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6644,7 +8088,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        constants_transient_descriptors_free_.pop_back();
      } else {
        VkDescriptorPoolSize constants_descriptor_count;
@@ -6964,7 +6993,7 @@ index 001f36b..5e1b848 100644
        constants_descriptor_count.descriptorCount = SpirvShaderTranslator::kConstantBufferCount;
        constants_descriptor_set = transient_descriptor_allocator_uniform_buffer_.Allocate(
            descriptor_set_layout_constants_, &constants_descriptor_count, 1);
-@@ -6656,6 +8070,11 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6656,6 +8100,11 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      // Consecutive bindings updated via a single VkWriteDescriptorSet must have
      // identical stage flags, but for the constants they vary.
      for (uint32_t i = 0; i < SpirvShaderTranslator::kConstantBufferCount; ++i) {
@@ -6976,7 +7005,7 @@ index 001f36b..5e1b848 100644
        VkWriteDescriptorSet& write_constants = write_descriptor_sets[write_descriptor_set_count++];
        write_constants.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
        write_constants.pNext = nullptr;
-@@ -6663,9 +8082,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6663,9 +8112,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
        write_constants.dstBinding = i;
        write_constants.dstArrayElement = 0;
        write_constants.descriptorCount = 1;
@@ -6988,7 +7017,7 @@ index 001f36b..5e1b848 100644
        write_constants.pTexelBufferView = nullptr;
      }
      write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetConstants;
-@@ -6677,8 +8096,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6677,8 +8126,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      VkWriteDescriptorSet* write_textures =
          write_descriptor_sets.data() + write_descriptor_set_count;
      uint32_t texture_descriptor_set_write_count = WriteTransientTextureBindings(
@@ -6998,7 +7027,7 @@ index 001f36b..5e1b848 100644
          descriptor_write_image_info_.data() + vertex_texture_image_info_offset,
          descriptor_write_image_info_.data() + vertex_sampler_image_info_offset, write_textures);
      if (!texture_descriptor_set_write_count) {
-@@ -6688,14 +8106,25 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6688,14 +8136,25 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetTexturesVertex;
      current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetTexturesVertex] =
          write_textures[0].dstSet;
@@ -7026,7 +7055,7 @@ index 001f36b..5e1b848 100644
          descriptor_write_image_info_.data() + pixel_texture_image_info_offset,
          descriptor_write_image_info_.data() + pixel_sampler_image_info_offset, write_textures);
      if (!texture_descriptor_set_write_count) {
-@@ -6705,11 +8134,24 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6705,11 +8164,24 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      write_descriptor_set_bits |= UINT32_C(1) << SpirvShaderTranslator::kDescriptorSetTexturesPixel;
      current_graphics_descriptor_sets_[SpirvShaderTranslator::kDescriptorSetTexturesPixel] =
          write_textures[0].dstSet;
@@ -7051,7 +7080,7 @@ index 001f36b..5e1b848 100644
    }
    // Only make valid if all descriptor sets have been allocated and written
    // successfully.
-@@ -6729,11 +8171,16 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6729,11 +8201,16 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
    while (rex::bit_scan_forward(descriptor_sets_remaining, &descriptor_set_index)) {
      uint32_t descriptor_set_mask_tzcnt =
          rex::tzcnt(~(descriptor_sets_remaining | ((UINT32_C(1) << descriptor_set_index) - 1)));
