@@ -33,3 +33,6 @@ Uploading the invalid neighbours of a vertex request in one go removes ~15 main-
 ## Act report (Claude Code, 2026-11-27)
 - Implemented as written: `src/graphics/shared_memory.cpp` (cvar `shm_vertex_upload_block_kb`, widening in the first loop of `RequestRanges`, counters), `src/graphics/port_upload_stats.h` (`PortShmAheadTake`), `src/graphics/vulkan/command_processor.cpp` (`[port-shm-ahead]` after `[port-shm-split]`), build tag. No `include/` changes. Build clean; APK libs `cmp` ok.
 - Run 103ar: sanity expectations met (A `widened=0`, ~20 main splits; B ~6 main splits, `shm_up` 38 → 20.5, main-RT passes 27 → 12.5, screenshots normal). GPU −0.9 ms: H-SS3 partial. Cvar stays default 0 pending the user's decision.
+
+## Follow-up (Claude Code, 2026-11-28)
+- **Not visually invariant in practice.** User playtests showed a broken sword mesh with T-031 on (Run 103ay), and correct rendering with it off (Run 103az). Default set back to 0 in Run 103bb (build `R103bb-t031off`). The "watch is re-armed" argument above misses pages that aren't writable when they are uploaded (no watch is installed on them); see `tasks/active/T-036-t031-stale-vertex-fix.md`.

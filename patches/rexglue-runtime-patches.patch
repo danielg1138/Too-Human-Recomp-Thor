@@ -1502,7 +1502,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..3833b73 100644
+index a744375..0d05e4b 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -2263,7 +2263,7 @@ index a744375..3833b73 100644
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103au2-nodump date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103bb-t031off date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
@@ -3654,7 +3654,7 @@ index d49e9c3..25e37ab 100644
            "PrimitiveProcessor: Failed to request index buffer 0x{:08X}, 0x{:X} "
            "bytes needed, in the shared memory",
 diff --git a/src/graphics/shared_memory.cpp b/src/graphics/shared_memory.cpp
-index ec0df7c..cf19d57 100644
+index ec0df7c..3e5de40 100644
 --- a/src/graphics/shared_memory.cpp
 +++ b/src/graphics/shared_memory.cpp
 @@ -10,7 +10,10 @@
@@ -3678,10 +3678,10 @@ index ec0df7c..cf19d57 100644
 +
 +#include "port_upload_stats.h"  // T-008
 +
-+REXCVAR_DEFINE_INT32(shm_vertex_upload_block_kb, 64, "GPU",
++REXCVAR_DEFINE_INT32(shm_vertex_upload_block_kb, 0, "GPU",
 +                     "T-031: widen vertex-fetch shared-memory requests to aligned blocks of this "
-+                     "many KB (power of two; 0 = off; default 64 since Run 103ar), so invalid neighbouring pages upload "
-+                     "together instead of one render-pass split each");
++                     "many KB (power of two; 0 = off). Default 0 since Run 103bb: on, it drew broken "
++                     "meshes in user playtests (Runs 103ay/103az)");
  
  namespace rex::graphics {
  
