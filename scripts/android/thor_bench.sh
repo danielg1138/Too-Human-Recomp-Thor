@@ -13,6 +13,7 @@
 #                       windows (via ab_cvar/ab_values/ab_period_windows in the toml; restored after)
 #   --ab-period N       stats windows per arm (default 5)
 #   --compile-wait S    cap for the shader compile before the first window (default 420)
+#   --no-core-check     skip the pre-launch core_ctl check (paused cores = SLOW session)
 #   --cool              wait until cpu-1-9 <= 41 C and gpuss-0 <= 40 C before launch (20 min cap)
 #   --no-session-abort  continue even if the session check says SLOW
 #   --no-launch         don't launch: wait (10 min cap) for the game to be started by someone else
@@ -25,7 +26,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 LABEL="${1:?usage: thor_bench.sh LABEL [options]}"; shift
-TAG=""; TOML_EXTRA="log_max_file_size_mb = 64"; ATTRACT=60; IDLE=""; AB=""; AB_PERIOD=5; COOL=0; SESSION_ABORT=1; NO_LAUNCH=0; NO_LAUNCH_ATTACH=0; COMPILE_WAIT=420
+TAG=""; TOML_EXTRA="log_max_file_size_mb = 64"; ATTRACT=60; IDLE=""; AB=""; AB_PERIOD=5; COOL=0; SESSION_ABORT=1; NO_LAUNCH=0; NO_LAUNCH_ATTACH=0; COMPILE_WAIT=420; CORE_CHECK=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --tag) TAG="$2"; shift 2 ;;
@@ -36,6 +37,7 @@ $2"; shift 2 ;;
     --ab) AB="$2"; shift 2 ;;
     --ab-period) AB_PERIOD="$2"; shift 2 ;;
     --compile-wait) COMPILE_WAIT="$2"; shift 2 ;;
+    --no-core-check) CORE_CHECK=0; shift ;;
     --cool) COOL=1; shift ;;
     --no-session-abort) SESSION_ABORT=0; shift ;;
     --no-launch) NO_LAUNCH=1; shift ;;
@@ -130,6 +132,19 @@ if [ "$COOL" = 1 ]; then
 fi
 START_TEMPS=$(temps)
 
+# Pre-launch core check (2026-11-28): every SLOW session so far started with Qualcomm core_ctl
+# pausing the prime core and one mid core (cpu3 cluster active=3, cpu7 active=0; 4 of 4, none of
+# 57 FAST runs). If cores are paused, try a 6 s all-core load burst to make core_ctl unpause them;
+# if that doesn't help, abort before the launch instead of failing the session check 3 min later.
+cores() { adb shell 'echo "$(cat /sys/devices/system/cpu/cpu3/core_ctl/active_cpus)/$(cat /sys/devices/system/cpu/cpu7/core_ctl/active_cpus)"' | tr -d '\r'; }
+CORES_PRE=$(cores); CORES_FIX=none
+if [ "$CORE_CHECK" = 1 ] && [ "$CORES_PRE" != "4/1" ]; then
+  log "core_ctl: cores paused (mid/prime active = $CORES_PRE, want 4/1); 6 s all-core load burst"
+  adb shell '(for i in 1 2 3 4 5 6 7 8; do timeout 6 sh -c "while :; do :; done" & done; wait)'
+  sleep 2; CORES_FIX=$(cores); log "core_ctl after burst: $CORES_FIX"
+  [ "$CORES_FIX" = "4/1" ] || abort "cores still paused ($CORES_FIX): snapshot, reboot the Thor, rerun (or pass --no-core-check)"
+fi
+
 latest_log() { adb shell "ls $DEV_USER/logs/" | tr -d '\r' | grep -E '^toohuman_[0-9]+\.log$' | sort | tail -1; }
 last_before=$(latest_log)
 if [ "$NO_LAUNCH" = 1 ]; then
@@ -167,7 +182,8 @@ fi
 sleep 30
 adb pull "$L" "$TMP/$LOGNAME" >/dev/null
 SESSION=$(python3 scripts/android/thor_log.py digest "$TMP/$LOGNAME" | sed -n '/== session check/,/^$/p' | grep "menu (2 d/f)")
-log "session: ${SESSION:-no menu row}"
+CORES_GAME=$(cores)
+log "session: ${SESSION:-no menu row} | core_ctl mid/prime active=$CORES_GAME"
 if echo "$SESSION" | grep -q SLOW && [ "$SESSION_ABORT" = 1 ]; then
   abort "session check SLOW: snapshot, reboot the Thor, rerun"
 fi
@@ -216,6 +232,7 @@ attract=$T_ATTRACT
 menu=$T_MENU
 idle_from=$T_IDLE
 idle_to=$T_END
+cores_pre=$CORES_PRE cores_after_burst=$CORES_FIX cores_in_menu=$CORES_GAME
 shot_warn=${SHOT_WARN:-none}
 EOF
 log "phases: ${LOCAL%.log}.bench.txt"
