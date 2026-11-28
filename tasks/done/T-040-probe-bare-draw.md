@@ -1,6 +1,6 @@
 # T-040: PROBE + counters, why a bare main-RT draw costs 3.4 µs
 
-**Run:** Run 103bf   **Type:** **probe** + counters (breaks visuals in arms ≥ 4; never shipped, reverted). The user asked for it ("go ahead and find it", 2026-11-28). Build tag `R103bf-probe-bare`.
+**Run:** Run 103bf   (done; see RUN_LOG) **Type:** **probe** + counters (breaks visuals in arms ≥ 4; never shipped, reverted). The user asked for it ("go ahead and find it", 2026-11-28). Build tag `R103bf-probe-bare`.
 **Written by:** Claude Code, 2026-11-28
 
 ## Goal

@@ -80,6 +80,7 @@ Every run strictly adheres to:
 | **103bd** | **Probe** (`R103bd-probe-frag`, T-038, never shipped; reverted, patch archived): fragment pixel-count scaling + vertex work on main-RT guest draws, in-launch A/B `probe_frag=0,1,2,3,4` | `toohuman_098.1.log` + `toohuman_098.log` (rotated at 00:49:17; merged as `toohuman_098.full.log`): `0.1b` Bridge Idle, 12/12/16/17/13 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A **48.2** · B no fragments **36.9** · C ½ pixels **43.1** · D ¼ pixels **39.5** · E no fragments + 1 triangle **34.9**. Main-RT gpu: 27.92 / 17.49 / 23.27 / 20.05 / 15.46 | `applied=3231/f` in B–E; E `trunc=3231.1/f verts_before=2113428` | **H-FR1 supported:** the fragment saving scales with pixels (½ → 45%, ¼ → 75% of the 10.4 ms). **H-VX1 partial:** vertex work 2.0 ms. **Left: ~15.5 ms main-RT GPU with no pixels and no vertices = ~4.8 µs fixed cost per draw** (3,231 draws/f), the biggest lever |
 | **103be** | **Probe** (`R103be-probe-ladder`, T-039, never shipped; reverted, patch archived): state ladder on main-RT guest draws, in-launch A/B `probe_ladder=0,1,2,3,4`; bench now sets `log_max_file_size_mb = 64` (no rotation) | `toohuman_099.log` (5.4 MB, one file): `0.1b` Bridge Idle, 12/14/16/16/13 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A **47.8** · B no px + 1 tri **34.6** · C + constants once **32.1** · D + textures once **32.0** · E + pipelines once **30.2**. Main-RT gpu: 27.69 / 15.74 / 13.01 / 12.99 / 11.06 | `const_skip=3093.5/f`, `tex_skip=1545.1/f`, E `pipe_kept=176.6/f pipe_skip=2253/f` | **Constants rebinds 2.7 ms, texture sets ~0, pipelines 1.9 ms. A bare draw (no pixels, 1 triangle, no state changes) still costs 11.06 ms / 3,231 = 3.4 µs.** Pre-set rule: E ≥ 10 ms → the draw call itself dominates |
 | **103bf** | **Probe** + counters (`R103bf-probe-bare`, T-040, never shipped; patch archived): bare main-RT draws, in-launch A/B `probe_ladder=0,4,5,6,7` | `toohuman_100.log` (one file): `0.1b` Bridge Idle, 12/13/15/16/14 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A 48.1 · B bare 30.5 · C + scissor once 30.4 · D + no GS draws 30.3 · E + non-indexed 30.3. Main-RT gpu: 27.74 / **11.25 / 11.28 / 11.04 / 11.05** | `[port-draw-kind] draws=3075/f gs=106 tess=0 vs_expand=0 indexed=2970 vs_kb_avg=22.6 ps_kb_avg=34.4 vs_ge16kb=2020 \| p1=96 p4=2970 p13=10` | **Probe scissor confound: none. H-BD2 (geometry shaders) rejected:** 106 GS draws/f (96 point lists, 10 quad lists) ≈ 0.2 ms. **H-BD5 (index fetch) rejected:** 0. The ~11 ms of bare draws stays unexplained; left are H-BD1 (translated VS latency; VS SPIR-V avg 22.6 KB) and H-BD3 (driver per-draw cost) |
+| **103bg** | **Probe** (`R103bg-probe-tvs`, T-041 on top of T-040, never shipped; reverted, patch archived): startup cvar `probe_trivial_vs` (trivial GLSL VS for all non-GS guest pipelines). Two launches, each `--ab "probe_ladder=0,1,4"` | X `toohuman_101.log` (VS real), Y `toohuman_102.log` (VS trivial; `[port-probe-tvs] trivial VS module=ok`, 0 pipeline failures, 65+ pipelines); both session FAST, 4,305 d/f | Main-RT gpu, real → trivial VS: all state 27.75 → **11.09** · no px + 1 tri 15.40 → **5.19** · bare 10.94 → **4.57**. Frame gpu Y: 27.9 / 24.2 / 23.8 (X 48.0 / 34.7 / 30.1) | Y arm A p50 **33.2** (30 fps) | **H-BD1 supported (rule: Y4 ≤ X4 − 5):** the translated vertex shader costs ~10 ms per frame on the main RT even at 1 triangle per draw (~3.3 µs per draw, independent of vertex count). Bare draws without it: 4.57 ms (~1.5 µs). **The VS per-draw launch cost is the lever** |
 
 ## Detailed Run Reports
 
@@ -2013,6 +2014,32 @@ Every run strictly adheres to:
   - H-BD5 (index fetch / primitive restart) is **rejected**: ≈ 0.
   - ~11 ms of bare draws (~3.6 µs each over 3,075 draws/f) is still unexplained. The translated vertex shaders are large (avg 22.6 KB SPIR-V; 2,020 of 3,075 draws ≥ 16 KB).
   - Next: a trivial-vertex-shader probe (H-BD1); if that doesn't remove it, the driver's per-draw cost (H-BD3).
+
+### Run 103bg: Probe, Trivial Vertex Shader vs Translated (`R103bg-probe-tvs`, T-041)
+- **Context:** **probe** (continues "go ahead and find it", 2026-11-28); never shipped; reverted (patch `docs/history/probes/T-041_probe_trivial_vs.patch`, includes T-040); the Thor is back on `R103bb-t031off` with a clean toml. Card `tasks/active/T-041-probe-trivial-vs.md`.
+- **Change:** startup cvar `probe_trivial_vs`. In `VulkanPipelineCache::EnsurePipelineCreated`, every guest pipeline without a geometry shader and not tessellated gets a runtime-compiled GLSL VS (16 vec4 outputs = 0, `gl_Position = (0,0,0,1)`, `gl_PointSize = 1`). Every triangle is degenerate, so there are no fragments in any arm.
+- **Runs:**
+  - X `thor_bench.sh tvs-off --tag R103bg-probe-tvs --attract 10 --cool --ab "probe_ladder=0,1,4" --toml "perf_rp_seq_period_s = 2"` (`toohuman_101.log`)
+  - Y the same plus `probe_trivial_vs = true`, `vulkan_pipeline_cache_file = false`, `--no-session-abort` (`toohuman_102.log`)
+  - Both sessions FAST; bridge 4,305 d/f in both.
+- **Sanity (Y):** `[port-probe-tvs] trivial VS module=ok err=`; `pipelines_with_trivial_vs` counts up to 65+; 0 `vkCreateGraphicsPipelines failed`.
+- **Measurement (bridge, settle dropped; main-RT `rpseq --by-arm`):**
+
+| arm | X real VS: frame gpu / main-RT | Y trivial VS: frame gpu / main-RT | main-RT Δ |
+|---|---|---|---|
+| `0` all state, real PS (no fragments in Y) | 48.0 / 27.75 | 27.9 / 11.09 | −16.7 |
+| `1` no pixels + 1 triangle | 34.7 / 15.40 | 24.2 / 5.19 | **−10.2** |
+| `4` bare (state once) | 30.1 / 10.94 | 23.8 / 4.57 | **−6.4** |
+
+- **Result:** with 1 triangle per draw and no pixels, swapping the translated VS for a trivial one removes ~10.2 ms of main-RT GPU (~3.3 µs per draw, 3,075 draws/f). The cost is per draw, not per vertex.
+  - With state bound once it removes 6.4 ms. So part of the constants (2.7 ms) and pipeline (1.9 ms) rebind cost in Run 103be also comes from the real VS: reloading its state per draw.
+  - Without the real VS, a bare draw costs ~1.5 µs.
+- **Verdict:** **H-BD1 supported** by the pre-set rule (Y4 4.57 ≤ X4 10.94 − 5). The per-draw launch cost of the translated Xenos vertex shaders is the biggest visually invariant lever found (~10 ms of the 47.8 ms bridge frame).
+  - What inside the VS costs per draw is open. Candidates, not tested:
+    - (H-VS1) reads of the float-constant UBO, which the driver may push into constant registers on every draw
+    - (H-VS2) shared-memory SSBO vertex fetch latency
+    - (H-VS3) shader size / register pressure (VS SPIR-V avg 22.6 KB)
+  - Next: GLSL VS variants that each do only one of these against the same descriptor layout. Then a real fix in the SPIR-V translator, visually invariant.
 
 ## Audit 2026-11-02: Re-verification of Runs 067–093
 

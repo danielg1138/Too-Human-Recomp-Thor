@@ -1,0 +1,334 @@
+diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
+index 0d05e4b..66936a8 100644
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -825,7 +825,7 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
+ CommandProcessor::~CommandProcessor() = default;
+ 
+ bool CommandProcessor::Initialize() {
+-  REXGPU_INFO("[port-build] build_tag=R103bb-t031off date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103bg-probe-tvs date={} time={} up_telem={}", __DATE__,
+               __TIME__, PORT_UPLOAD_TELEMETRY);
+   // Initialize the gamma ramps to their default (linear) values - taken from
+   // what games set when starting with the sRGB (return value 1)
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index cfde023..8a89da6 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -82,6 +82,12 @@ REXCVAR_DEFINE_BOOL(vulkan_xfer_pass_reuse, true, "GPU/Vulkan",
+                     "T-016: let guest draws continue inside an open transfer pass with the same "
+                     "framebuffer (false = end the transfer pass and begin the guest pass)");
+ 
++REXCVAR_DEFINE_INT32(probe_ladder, 0, "GPU/Vulkan",
++                     "T-040 PROBE (never ship) on main-RT guest draws. Bare draw = empty scissor + "
++                     "first triangle + constants/texture sets/pipeline bound once per pass (T-039 "
++                     "mode 4). 0 off; 4 bare; 5 = 4 + scissor set once per pass; 6 = 5 + skip "
++                     "draws that need a geometry shader; 7 = 5 + non-indexed draws (read per draw)");
++
+ REXCVAR_DEFINE_BOOL(vulkan_elide_redundant_index_binds, false, "GPU/Vulkan",
+                     "T-027: skip vkCmdBindIndexBuffer when buffer, offset and type equal the last "
+                     "bind recorded in this submission's command buffer (read per draw)");
+@@ -236,6 +242,19 @@ bool s_ss_open_main = false;  // ... and it is a non-transfer main-RT (0x0C84000
+ bool s_ss_prev_pass_main = false;
+ uint32_t s_ss_pass_draws = 0;  // draws recorded in the open pass
+ uint32_t s_ss_pass_ord = 0;    // passes begun in the current frame
++// T-039 probe state.
++uint64_t s_pl_pass_gen = 0;                // monotonic pass counter
++uint64_t s_pl_set_gen[4] = {~0ull, ~0ull, ~0ull, ~0ull};  // pass of the last real bind per set
++VkDescriptorSetLayout s_pl_set_layout[4] = {};
++uint64_t s_pl_pipe_gen = ~0ull;
++const void* s_pl_pipe_layout = nullptr;
++bool s_pl_hold_scissor = false;  // T-040 mode >= 5: ignore scissor updates in this pass
++// T-040 counters (all main-RT guest draws, every mode).
++uint64_t s_dc_draws = 0, s_dc_gs = 0, s_dc_tess = 0, s_dc_vsexp = 0, s_dc_indexed = 0,
++         s_dc_vs_bytes = 0, s_dc_ps_bytes = 0, s_dc_vs_big = 0, s_dc_gs_skip = 0;
++uint64_t s_dc_prim[32] = {};
++uint64_t s_pl_applied = 0, s_pl_const_skip = 0, s_pl_tex_skip = 0, s_pl_pipe_skip = 0,
++         s_pl_pipe_kept = 0, s_pl_verts_before = 0;
+ uint32_t s_ss_sub_seq0 = 0;    // PortShmUseSeq() when the current submission opened
+ uint32_t s_ss_run_seq0 = 0;    // PortShmUseSeq() when the current run of main-RT passes began
+ uint32_t s_ss_frame = 2;       // frame number for s_ss_page_frame (0 = never)
+@@ -266,6 +285,8 @@ void PortRpSeqBegin(uint32_t key, VkExtent2D ext) {
+     s_ss_open_main = is_main;
+     s_ss_pass_draws = 0;
+     ++s_ss_pass_ord;
++    ++s_pl_pass_gen;  // T-039
++    s_pl_hold_scissor = false;  // T-040
+   }
+   if (REXCVAR_GET(perf_rp_seq_period_s) <= 0 || s_rp_seq_cur.size() >= kPortRpSeqMax) return;
+   PortRpRec r;
+@@ -276,6 +297,7 @@ void PortRpSeqBegin(uint32_t key, VkExtent2D ext) {
+   s_rp_seq_cur.push_back(r);
+ }
+ void PortRpSeqEnd(uint8_t site) {
++  s_pl_hold_scissor = false;  // T-040
+   s_ss_open = false;  // T-030
+   s_ss_open_main = false;
+   s_rp_seq_last_end = site;
+@@ -1220,6 +1242,35 @@ void PortPerfLogRpEndSites(float f_count) {
+       v[kRpSiteMemexport], v[kRpSiteReadbackResolve], v[kRpSiteSwap], v[kRpSiteOcclusion],
+       v[kRpSiteEndSubmission], v[kRpSitePrimBeginSub], v[kRpSiteRtBarrier], v[kRpSiteRtChange],
+       v[kRpSiteOther]);
++  REXGPU_INFO("[port-probe-ladder] mode={} applied={:.1f}/f const_skip={:.1f}/f tex_skip={:.1f}/f "
++              "pipe_kept={:.1f}/f pipe_skip={:.1f}/f verts_before={:.0f}/f",  // T-039 (probe)
++              REXCVAR_GET(probe_ladder), std::exchange(vulkan::s_pl_applied, 0) / f_count,
++              std::exchange(vulkan::s_pl_const_skip, 0) / f_count,
++              std::exchange(vulkan::s_pl_tex_skip, 0) / f_count,
++              std::exchange(vulkan::s_pl_pipe_kept, 0) / f_count,
++              std::exchange(vulkan::s_pl_pipe_skip, 0) / f_count,
++              std::exchange(vulkan::s_pl_verts_before, 0) / f_count);
++  {  // T-040: main-RT guest draw content
++    const double d = double(std::max<uint64_t>(vulkan::s_dc_draws, 1));
++    std::string prims;
++    for (uint32_t i = 0; i < 32; ++i) {
++      if (vulkan::s_dc_prim[i]) {
++        prims += fmt::format(" p{}={:.0f}", i, vulkan::s_dc_prim[i] / f_count);
++      }
++      vulkan::s_dc_prim[i] = 0;
++    }
++    REXGPU_INFO("[port-draw-kind] draws={:.0f}/f gs={:.0f} tess={:.0f} vs_expand={:.0f} "
++                "indexed={:.0f} vs_kb_avg={:.1f} ps_kb_avg={:.1f} vs_ge16kb={:.0f} gs_skip={:.0f} "
++                "|{}",
++                vulkan::s_dc_draws / f_count, vulkan::s_dc_gs / f_count,
++                vulkan::s_dc_tess / f_count, vulkan::s_dc_vsexp / f_count,
++                vulkan::s_dc_indexed / f_count, vulkan::s_dc_vs_bytes / d / 1024.0,
++                vulkan::s_dc_ps_bytes / d / 1024.0, vulkan::s_dc_vs_big / f_count,
++                vulkan::s_dc_gs_skip / f_count, prims);
++    vulkan::s_dc_draws = vulkan::s_dc_gs = vulkan::s_dc_tess = vulkan::s_dc_vsexp = 0;
++    vulkan::s_dc_indexed = vulkan::s_dc_vs_bytes = vulkan::s_dc_ps_bytes = 0;
++    vulkan::s_dc_vs_big = vulkan::s_dc_gs_skip = 0;
++  }
+   REXGPU_INFO("[port-perf-ib] elide={} binds={:.0f}/f elided={:.0f}/f",  // T-027
+               REXCVAR_GET(vulkan_elide_redundant_index_binds) ? 1 : 0,
+               std::exchange(vulkan::s_ib_binds, 0) / f_count,
+@@ -5079,6 +5130,7 @@ void VulkanCommandProcessor::SetViewport(const VkViewport& viewport) {
+ }
+ 
+ void VulkanCommandProcessor::SetScissor(const VkRect2D& scissor) {
++  if (s_pl_hold_scissor && (scissor.extent.width || scissor.extent.height)) return;  // T-040
+   if (!dynamic_scissor_update_needed_) {
+     dynamic_scissor_update_needed_ |= dynamic_scissor_.offset.x != scissor.offset.x;
+     dynamic_scissor_update_needed_ |= dynamic_scissor_.offset.y != scissor.offset.y;
+@@ -5412,6 +5464,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+   // textures.
+   VkPipeline pipeline;
+   void* pipeline_handle = nullptr;
++  VkPipeline port_pl_pipeline = VK_NULL_HANDLE;  // T-039
++  const void* port_pl_layout = nullptr;
+   {
+     CoarsePerfTimer timer_pipe(g_port_perf_pipe_ns);
+     if (!pipeline_cache_->ConfigurePipeline(vertex_shader_translation, pixel_shader_translation,
+@@ -5434,10 +5488,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+     if (pipeline == VK_NULL_HANDLE || pipeline_layout_provider == nullptr) {
+       return draw_fail("pipeline_lookup");
+     }
+-    if (current_guest_graphics_pipeline_ != pipeline) {
++    port_pl_pipeline = pipeline;  // T-039: mode 4 decides the bind at the draw
++    port_pl_layout = pipeline_layout_provider;
++    if (current_guest_graphics_pipeline_ != pipeline && REXCVAR_GET(probe_ladder) < 4) {
+       deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+       current_guest_graphics_pipeline_ = pipeline;
+       current_external_graphics_pipeline_ = VK_NULL_HANDLE;
++      s_pl_pipe_gen = s_pl_pass_gen;
++      s_pl_pipe_layout = pipeline_layout_provider;
+     }
+ 
+     // Update the graphics pipeline, and if the new graphics pipeline has a
+@@ -5713,11 +5771,74 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+     // T-016: guest draw landing in an open transfer pass.
+     if (in_render_pass_ && s_port_open_xfer_tag) PortXferGuestFor(s_port_open_xfer_tag).draws++;
+ 
++    // T-039 (probe): state ladder on main-RT guest draws.
++    uint32_t port_draw_count = primitive_processing_result.host_draw_vertex_count;
++    bool port_pl_nonindexed = false;  // T-040
++    {
++      const int32_t mode = REXCVAR_GET(probe_ladder);
++      const bool main = s_ss_open_main && in_render_pass_ && !s_port_open_xfer_tag;
++      // T-040: counters for every main-RT guest draw.
++      bool port_needs_gs = false;
++      if (main) {
++        const auto& ppr = primitive_processing_result;
++        ++s_dc_draws;
++        ++s_dc_prim[uint32_t(ppr.host_primitive_type) & 31];
++        const bool tess = ppr.IsTessellated();
++        const bool vsexp =
++            ppr.host_vertex_shader_type == Shader::HostVertexShaderType::kPointListAsTriangleStrip ||
++            ppr.host_vertex_shader_type ==
++                Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
++        port_needs_gs = !tess && !vsexp &&
++                        (ppr.host_primitive_type == xenos::PrimitiveType::kPointList ||
++                         ppr.host_primitive_type == xenos::PrimitiveType::kRectangleList ||
++                         ppr.host_primitive_type == xenos::PrimitiveType::kQuadList);
++        s_dc_tess += tess;
++        s_dc_vsexp += vsexp;
++        s_dc_gs += port_needs_gs;
++        s_dc_indexed += ppr.index_buffer_type != PrimitiveProcessor::ProcessedIndexBufferType::kNone;
++        const size_t vsb = vertex_shader_translation->translated_binary().size();
++        s_dc_vs_bytes += vsb;
++        s_dc_vs_big += vsb >= 16384;
++        if (pixel_shader_translation) {
++          s_dc_ps_bytes += pixel_shader_translation->translated_binary().size();
++        }
++      }
++      if (mode >= 4 && current_guest_graphics_pipeline_ != port_pl_pipeline) {
++        if (main && current_guest_graphics_pipeline_ != VK_NULL_HANDLE &&
++            s_pl_pipe_gen == s_pl_pass_gen && s_pl_pipe_layout == port_pl_layout) {
++          ++s_pl_pipe_skip;
++        } else {
++          deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS,
++                                                     port_pl_pipeline);
++          current_guest_graphics_pipeline_ = port_pl_pipeline;
++          current_external_graphics_pipeline_ = VK_NULL_HANDLE;
++          s_pl_pipe_gen = s_pl_pass_gen;
++          s_pl_pipe_layout = port_pl_layout;
++          if (main) ++s_pl_pipe_kept;
++        }
++      }
++      if (main && mode >= 1 && mode <= 7) {
++        VkRect2D empty_scissor = {};
++        SetScissor(empty_scissor);
++        if (mode >= 5) s_pl_hold_scissor = true;  // later real scissors in this pass ignored
++        ++s_pl_applied;
++        s_pl_verts_before += port_draw_count;
++        if (port_draw_count > 3) port_draw_count = 3;
++        if (mode == 6 && port_needs_gs) {
++          port_draw_count = 0;
++          ++s_dc_gs_skip;
++        }
++      }
++      port_pl_nonindexed = main && mode == 7;
++    }
++
+     // Draw.
+-    if (primitive_processing_result.index_buffer_type ==
++    if (port_draw_count == 0) {
++      // T-040: draw skipped (probe).
++    } else if (port_pl_nonindexed || primitive_processing_result.index_buffer_type ==
+             PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
+         shader_32bit_index_dma) {
+-      deferred_command_buffer_.CmdVkDraw(primitive_processing_result.host_draw_vertex_count, 1, 0, 0);
++      deferred_command_buffer_.CmdVkDraw(port_draw_count, 1, 0, 0);  // T-039
+     } else {
+       std::pair<VkBuffer, VkDeviceSize> index_buffer;
+       switch (primitive_processing_result.index_buffer_type) {
+@@ -5761,7 +5882,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+           s_ib_last_type = ib_type;
+         }
+       }
+-      deferred_command_buffer_.CmdVkDrawIndexed(primitive_processing_result.host_draw_vertex_count, 1,
++      deferred_command_buffer_.CmdVkDrawIndexed(port_draw_count, 1,  // T-039
+                                                 0, 0, 0);
+     }
+ 
+@@ -8646,6 +8767,49 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+   }
+   uint32_t descriptor_sets_remaining =
+       descriptor_sets_needed & ~current_graphics_descriptor_sets_bound_up_to_date_;
++  // T-039 (probe): in a main-RT guest pass, keep the sets bound earlier in the same pass.
++  uint32_t port_pl_skip = 0;
++  {
++    const int32_t mode = REXCVAR_GET(probe_ladder);
++    if (mode >= 2 && s_ss_open_main && !s_port_open_xfer_tag) {
++      const uint32_t kC = SpirvShaderTranslator::kDescriptorSetConstants;
++      if ((descriptor_sets_remaining >> kC & 1) && s_pl_set_gen[kC] == s_pl_pass_gen) {
++        port_pl_skip |= UINT32_C(1) << kC;
++        ++s_pl_const_skip;
++      }
++      if (mode >= 3) {
++        const uint32_t kV = SpirvShaderTranslator::kDescriptorSetTexturesVertex;
++        const uint32_t kP = SpirvShaderTranslator::kDescriptorSetTexturesPixel;
++        const VkDescriptorSetLayout lv =
++            current_guest_graphics_pipeline_layout_->descriptor_set_layout_textures_vertex_ref();
++        const VkDescriptorSetLayout lp =
++            current_guest_graphics_pipeline_layout_->descriptor_set_layout_textures_pixel_ref();
++        if ((descriptor_sets_remaining >> kV & 1) && s_pl_set_gen[kV] == s_pl_pass_gen &&
++            s_pl_set_layout[kV] == lv) {
++          port_pl_skip |= UINT32_C(1) << kV;
++          ++s_pl_tex_skip;
++        }
++        if ((descriptor_sets_remaining >> kP & 1) && s_pl_set_gen[kP] == s_pl_pass_gen &&
++            s_pl_set_layout[kP] == lp) {
++          port_pl_skip |= UINT32_C(1) << kP;
++          ++s_pl_tex_skip;
++        }
++      }
++      // Sets 0..N must stay compatible: never skip a set below one that is (re)bound.
++      descriptor_sets_remaining &= ~port_pl_skip;
++    }
++    // Record the real binds of this draw.
++    for (uint32_t i = 0; i < 4; ++i) {
++      if (!(descriptor_sets_remaining >> i & 1)) continue;
++      s_pl_set_gen[i] = s_ss_open_main ? s_pl_pass_gen : ~0ull;
++      s_pl_set_layout[i] =
++          i == SpirvShaderTranslator::kDescriptorSetTexturesVertex
++              ? current_guest_graphics_pipeline_layout_->descriptor_set_layout_textures_vertex_ref()
++          : i == SpirvShaderTranslator::kDescriptorSetTexturesPixel
++              ? current_guest_graphics_pipeline_layout_->descriptor_set_layout_textures_pixel_ref()
++              : VK_NULL_HANDLE;
++    }
++  }
+   uint32_t descriptor_set_index;
+   while (rex::bit_scan_forward(descriptor_sets_remaining, &descriptor_set_index)) {
+     uint32_t descriptor_set_mask_tzcnt =
+@@ -8665,7 +8829,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+     }
+     descriptor_sets_remaining &= ~((UINT32_C(1) << descriptor_set_mask_tzcnt) - 1);
+   }
+-  current_graphics_descriptor_sets_bound_up_to_date_ |= descriptor_sets_needed;
++  current_graphics_descriptor_sets_bound_up_to_date_ |= descriptor_sets_needed & ~port_pl_skip;
+ 
+   return true;
+ }
+diff --git a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
+index 87baa3f..9ebf312 100644
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -61,6 +61,11 @@ REXCVAR_DEFINE_INT32(
+     .range(-1, 32)
+     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+ 
++REXCVAR_DEFINE_BOOL(probe_trivial_vs, false, "GPU/Vulkan",
++                    "T-041 PROBE (never ship): build every non-tessellated, non-GS guest pipeline "
++                    "with a trivial vertex shader (all vertices at the origin; read at pipeline "
++                    "creation, so set it in the toml before launch)");
++
+ REXCVAR_DEFINE_BOOL(vulkan_tessellation_wireframe, false, "GPU/Vulkan",
+                     "Render tessellation as wireframe")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+@@ -3266,6 +3271,36 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+     shader_stage_vertex.stage = VK_SHADER_STAGE_VERTEX_BIT;
+     shader_stage_vertex.module = creation_arguments.vertex_shader->shader_module();
+     assert_true(shader_stage_vertex.module != VK_NULL_HANDLE);
++    // T-041 (probe): trivial vertex shader for pipelines without a geometry shader.
++    if (REXCVAR_GET(probe_trivial_vs) && creation_arguments.geometry_shader == VK_NULL_HANDLE) {
++      static VkShaderModule s_trivial_vs = VK_NULL_HANDLE;
++      static bool s_trivial_vs_tried = false;
++      static uint64_t s_trivial_vs_used = 0;
++      if (!s_trivial_vs_tried) {
++        s_trivial_vs_tried = true;
++        std::string src = "#version 450\n";
++        for (int i = 0; i < 16; ++i) {
++          src += fmt::format("layout(location = {}) out vec4 o{};\n", i, i);
++        }
++        src += "void main() {\n";
++        for (int i = 0; i < 16; ++i) src += fmt::format("  o{} = vec4(0.0);\n", i);
++        src += "  gl_Position = vec4(0.0, 0.0, 0.0, 1.0);\n  gl_PointSize = 1.0;\n}\n";
++        std::vector<uint32_t> spirv;
++        std::string err;
++        if (command_processor_.CompileGlslToSpirv(VK_SHADER_STAGE_VERTEX_BIT, src, spirv, err)) {
++          s_trivial_vs = ui::vulkan::util::CreateShaderModule(
++              command_processor_.GetVulkanDevice(), spirv.data(), sizeof(uint32_t) * spirv.size());
++        }
++        REXGPU_WARN("[port-probe-tvs] trivial VS module={} err={}",
++                    s_trivial_vs != VK_NULL_HANDLE ? "ok" : "FAILED", err);
++      }
++      if (s_trivial_vs != VK_NULL_HANDLE) {
++        shader_stage_vertex.module = s_trivial_vs;
++        if ((++s_trivial_vs_used & 63) == 1) {
++          REXGPU_INFO("[port-probe-tvs] pipelines_with_trivial_vs={}", s_trivial_vs_used);
++        }
++      }
++    }
+     shader_stage_vertex.pName = "main";
+     shader_stage_vertex.pSpecializationInfo = nullptr;
+   }

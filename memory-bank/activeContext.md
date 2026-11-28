@@ -85,3 +85,10 @@ _Delete each item once a RUN_LOG entry or card covers it._
 - **Thor "SLOW" state:** reboot before playtests too, not only benches (Run 103aw: SLOW session + T-031 = heavily broken bridge, GPU ~68 ms).
 - **Combat playtest (Run 103ba, T-031 off):** no visual faults. Boss arena = new worst case (8,164 d/f, GPU ~71 ms, ~15 fps with 67/83 ms alternation; shader compiles only on entry). Green area reaches 30 fps (2,242 d/f). Heavy-scene save: `docs/history/save_backups/2026-11-28_thor_playtest_095/` (play time 01:14:05, gitignored).
 - Thor: `R103bb-t031off` installed, game stopped, bench save and original toml restored.
+
+## 2026-11-28 probe sweep (Runs 103bc–103bg), main-RT GPU budget on the bridge (27.7 of 47.8 ms)
+- Fragments ~10.4 ms (scale with pixel count: resolution and MSAA are visual trade-offs).
+- **Translated vertex shader per-draw cost ~10 ms** (~3.3 µs per draw at 1 triangle; trivial VS removes it; Run 103bg). Biggest visually invariant lever. Next: find what inside the VS costs (constants UBO vs SSBO vertex fetch vs size), then fix in the SPIR-V translator.
+- Constants rebinds ~2.7 ms, pipelines ~1.9 ms (partly the VS again), vertices ~2 ms, geometry shaders ~0.2 ms, index binds / textures / scissor ~0.
+- 30 fps on the bridge needs frame GPU ≤ ~37 ms (p50 33 ms seen at 36.9).
+- Probe patches: `docs/history/probes/T-037`…`T-041`. The Thor is on `R103bb-t031off`. `thor_bench.sh` sets `log_max_file_size_mb = 64`.
