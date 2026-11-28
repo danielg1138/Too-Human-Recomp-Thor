@@ -88,3 +88,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | Run 103bl | User playtest T-044 on: "Looked fine"; boss GPU 63.3 (vs 70.6), boss CP busy 45–59 ms | `run-103bl` |
 | — | T-044 default on, tag `R103bm-shmnu-on` (Run 103bm, gpu 45.5) | SDK (this commit), `run-103bm` |
 | Run 103bn | Timestamp-cost A/B: ≤ ~0.2 ms, timestamps stay on | `run-103bn` |
+| T-045 | Split guest registers (cvar `vulkan_spirv_split_registers`, default off) + Vulkan `dump_shaders`, tag `R103bo-splitregs`; Run 103bo: −0.5 ms (inconclusive), PS scratch 46 → 26 | SDK (this commit), `run-103bo` |

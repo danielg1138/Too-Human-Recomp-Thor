@@ -88,6 +88,7 @@ Every run strictly adheres to:
 | **103bl** | User playtest (`R103bk-shmnu`, device toml `vulkan_shared_memory_nonuniform = true`): bridge, bridge combat, interior encounter, boss arena | `toohuman_119.1.log` + `toohuman_119.log` (rotated 17:15), 17:08–17:18, session FAST, cores 4/1 | Boss arena (~8,090 d/f): p50 66.6, gpu **63.3** (103ba: 70.6 at 8,164 d/f), CP busy **47.6** | 0 pipeline failures, 0 `VK_ERROR`; `[port-shm-nu] … enabled=1` | **User: "Looked fine" (no visual faults, boss area included).** Boss GPU −7 ms vs Run 103ba (not matched: other build/route). **New: boss-arena CP busy 45–59 ms > 33 ms budget (CPU co-bottleneck)** |
 | **103bm** | Default flip: `R103bm-shmnu-on`, `vulkan_shared_memory_nonuniform` default false → **true**; default toml | `toohuman_120.log`: `0.1b` Bridge Idle, 51 windows, session FAST, cores 4/1 (pre-launch check passed) | p50 **49.7** / gpu **45.5** / busy 28.0 at 4,305 d/f | `[port-shm-nu] requested=1 supported=1 enabled=1`; 1,862 pipelines warm (0.9 s), 0 failures; bridge shots 2.44 MB | **T-044 on by default; matches Run 103bk arm B (45.5 / 45.7).** New bridge baseline gpu 45.5 ms |
 | **103bn** | Measurement A/B (`R103bm-shmnu-on`, no code change): per-pass GPU timestamps (~280 `vkCmdWriteTimestamp`/f), in-launch `vulkan_per_pass_timestamps=true,false` | `toohuman_121.log`: `0.1b` Bridge Idle, 34 / 34 non-settle 4,305 d/f windows, session FAST, cores 4/1 | A (on) gpu **45.60** · B (off) **45.40** ms (means 45.61 / 45.48); p50 49.8 / 49.7; busy 27.6 / 27.6 | – | **Timestamps cost ≤ ~0.2 ms: not a lever; stay on.** Earlier per-pass numbers are not meaningfully inflated |
+| **103bo** | Performance A/B by launch (`R103bo-splitregs`, T-045): one SPIR-V variable per guest register instead of `xe_var_registers[N]` (startup cvar `vulkan_spirv_split_registers`, default off); pipeline cache on | `toohuman_124`–`_127` (A off / B on / A / B), Bridge Idle, 51–52 windows each, FAST, cores 4/1; `_122` warm-up + shader dumps; `_123` B + driver stats | A **45.7 / 45.5** · B **45.3 / 44.9** ms gpu; p50 49.7–49.8 | `spirv-val`: 1,321 / 1,321 dumped shaders valid. Stats vs `_118`: VS ~unchanged (scratch shaders 10 → 9); PS register footprint −3.3 %, scratch shaders 46 → 26, utilization up in 233 | **Weak / inconclusive: −0.5 ms** (−0.4 / −0.6 vs 0.2 ms A–A), below the 1.0 ms bar. Register array is not behind the VS scratch. Default stays off |
 
 ## Detailed Run Reports
 
@@ -2127,6 +2128,30 @@ Every run strictly adheres to:
 - **Measurement:** `digest --by-arm`: A `true` 35 windows p50 49.8 / gpu **45.6** / busy 27.6; B `false` 33 windows p50 49.7 / gpu **45.4** / busy 27.6. Restricted to non-settle 4,305 d/f windows (34 per arm): gpu median 45.60 vs 45.40, mean 45.61 vs 45.48.
 - **Result:** Δ = 0.13–0.2 ms, within the size of earlier null A/Bs (Run 103aj: 47.7 = 47.7) and well under the 1 ms rule.
 - **Verdict:** **rejected (in-launch A/B): the timestamps cost ≤ ~0.2 ms.** Keep them on; per-pass numbers from earlier runs stand.
+
+### Run 103bo: One Variable per Guest Register (`R103bo-splitregs`, T-045)
+- **Context:** card `tasks/done/T-045-split-register-array.md` (performance, visually invariant; user OK "Yes, both", 2026-11-28, including installing `spirv-tools`). With `vulkan_spirv_split_registers = true`, shaders without dynamic register addressing (all of them, Run 103bj) get `xe_r0`…`xe_rN` `Function` variables instead of the `xe_var_registers[N]` array; all nine access sites go through one helper. New instrumentation: `dump_shaders` now also dumps the Vulkan translations (`*.vk.bin.*`), and `[port-split-regs] requested=N` is logged once.
+- **Hypothesis H-RA1:** the indexable array keeps the driver from promoting registers (scratch, extra moves); separate variables fix that. Gate: driver stats must move.
+- **Validation:** warm-up `toohuman_122` (B + `dump_shaders`): 1,862 pipelines, 0 failures, screenshots 2.44 MB. 1,321 dumped Vulkan shaders, `spirv-val --target-env vulkan1.3 --uniform-buffer-standard-layout --scalar-block-layout`: **0 failures** (without the two layout flags every shader fails on the pre-existing `XeSystemConstants` layout, which the device enables as features). The largest VS uses 405 `xe_rN` references and no `xe_var_registers`.
+- **Driver stats (`toohuman_123`, B, vs `toohuman_118`, T-044 on / array, same hashes):**
+  | | VS (93) | PS (1,167) |
+  |---|---|---|
+  | instructions (sum) | 142,338 → 142,038 | 2,558,475 → 2,552,904 |
+  | register footprint (sum) | 1,358 → 1,351 | 17,665 → 17,076 (−3.3 %, 436 shaders) |
+  | shaders with scratch | 10 → 9 | 46 → 26 (22 cleared) |
+  | scratch slots (sum) | 130 → 98 | 5,282 → 4,634 |
+  | SP utilization (sum) | unchanged | 59,541 → 62,228 (233 shaders up) |
+- **A/B (`thor_bench.sh splitregs-{A1,B1,A2,B2} --toml "vulkan_spirv_split_registers = {false,true}"`, warm except A1, see below):**
+  | Launch | Arm | menu proc_cpu | windows | p50 | gpu | busy |
+  |---|---|---|---|---|---|---|
+  | `toohuman_124` | A off | 123.4 | 51 | 49.8 | **45.7** | 27.9 |
+  | `toohuman_125` | B on | 126.3 | 51 | 49.7 | **45.3** | 29.4 |
+  | `toohuman_126` | A off | 122.9 | 52 | 49.7 | **45.5** | 27.7 |
+  | `toohuman_127` | B on | 126.5 | 51 | 49.7 | **44.9** | 28.2 |
+  - Screenshots all 2.42–2.45 MB. 0 failures / `VK_ERROR` in all launches.
+- **Finding (process):** A1 compiled cold (`[port-pso-startup] … wall=85.3s`): with the cvar off the SPIR-V is semantically the same as `R103bm` but **not byte-identical** (instruction order / ID numbering changed in the shared helper), so the card's "byte-identical" claim was wrong; it cost one cold compile and doesn't affect the idle segment. The driver cache file is now 178 MB (was 45 MB before T-044); watch its size.
+- **Result:** −0.4 and −0.6 ms (mean −0.5) against a 0.2 ms A–A difference, same direction in both pairs, below the card's 1.0 ms bar. The PS stats improve measurably; the VS stats barely move, so **the register array is not the cause of the VS scratch or the unexplained VS body cost** (the 7 labeled VS still use scratch: next suspect is the program-counter loop/switch).
+- **Verdict:** **H-RA1 weak / inconclusive (A/B, 2 pairs): about −0.5 ms, visually invariant (screenshots, spirv-val).** Default stays off. Options: 2 more pairs to settle the −0.5 ms, or keep the cvar and re-test it together with the next translator card.
 
 ## Audit 2026-11-02: Re-verification of Runs 067–093
 

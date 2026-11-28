@@ -1502,7 +1502,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..afe31f1 100644
+index a744375..a0a8c7c 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -2263,7 +2263,7 @@ index a744375..afe31f1 100644
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103bm-shmnu-on date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103bo-splitregs date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
@@ -3390,10 +3390,10 @@ index 953c5fd..853154c 100644
    // are clamped to xenos::kEdramTileCount.
    assert_true(start_tiles_base_relative <= (xenos::kEdramTileCount - uint32_t(length_tiles != 0)));
 diff --git a/src/graphics/pipeline/shader/spirv_translator.cpp b/src/graphics/pipeline/shader/spirv_translator.cpp
-index 1774f97..cc793d4 100644
+index 1774f97..27b96d3 100644
 --- a/src/graphics/pipeline/shader/spirv_translator.cpp
 +++ b/src/graphics/pipeline/shader/spirv_translator.cpp
-@@ -21,6 +21,7 @@
+@@ -21,13 +21,61 @@
  #include <fmt/format.h>
  
  #include <rex/assert.h>
@@ -3401,11 +3401,47 @@ index 1774f97..cc793d4 100644
  #include <rex/graphics/pipeline/shader/spirv.h>
  #include <rex/graphics/pipeline/shader/spirv_translator.h>
  #include <rex/math.h>
-@@ -28,6 +29,17 @@
+ #include <rex/string/buffer.h>
  
++REXCVAR_DEFINE_BOOL(vulkan_spirv_split_registers, false, "GPU/Vulkan",
++                    "T-045: one SPIR-V variable per guest register instead of one indexable "
++                    "array, for shaders without dynamic register addressing")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
  namespace rex::graphics {
  
 +namespace {
++// T-045: per-register variables of the current translation (empty = the xe_var_registers array
++// is used). Translations run one at a time per thread, so thread_local state is enough.
++thread_local std::vector<spv::Id> t_split_regs;
++
++bool PortSplitRegsRequested() {
++  static const bool enabled = REXCVAR_GET(vulkan_spirv_split_registers);
++  return enabled;
++}
++
++// Pointer to guest register `reg` (and optionally one component): a split variable, or an access
++// chain into the array. NoResult when a split register is out of range.
++spv::Id PortRegisterPointer(SpirvBuilder& b, spv::Id array_var, uint32_t reg,
++                            int component = -1) {
++  std::vector<spv::Id> idx;
++  if (!t_split_regs.empty()) {
++    if (reg >= t_split_regs.size()) {
++      return spv::NoResult;
++    }
++    if (component < 0) {
++      return t_split_regs[reg];
++    }
++    idx.push_back(b.makeIntConstant(component));
++    return b.createAccessChain(spv::StorageClassFunction, t_split_regs[reg], idx);
++  }
++  idx.push_back(b.makeIntConstant(int(reg)));
++  if (component >= 0) {
++    idx.push_back(b.makeIntConstant(component));
++  }
++  return b.createAccessChain(spv::StorageClassFunction, array_var, idx);
++}
++
 +// T-044: shared-memory loads with non-uniform descriptor indexing (startup cvar
 +// vulkan_shared_memory_nonuniform, defined in vulkan_device.cpp; the device enables the feature
 +// and resets the cvar if it can't). Read once; the translation of every shader follows it.
@@ -3419,7 +3455,15 @@ index 1774f97..cc793d4 100644
  SpirvShaderTranslator::Features::Features(bool all)
      : spirv_version(all ? spv::Spv_1_5 : spv::Spv_1_0),
        max_storage_buffer_range(all ? UINT32_MAX : (128 * 1024 * 1024)),
-@@ -442,6 +454,10 @@ void SpirvShaderTranslator::StartTranslation() {
+@@ -172,6 +220,7 @@ uint32_t SpirvShaderTranslator::GetModificationRegisterCount() const {
+ }
+ 
+ void SpirvShaderTranslator::StartTranslation() {
++  t_split_regs.clear();  // T-045
+   // TODO(Triang3l): Logger.
+   builder_ = std::make_unique<SpirvBuilder>(features_.spirv_version, (kSpirvMagicToolId << 16) | 1,
+                                             nullptr);
+@@ -442,6 +491,10 @@ void SpirvShaderTranslator::StartTranslation() {
      if (shared_memory_binding_count > 1) {
        type_shared_memory = builder_->makeArrayType(
            type_shared_memory, builder_->makeUintConstant(shared_memory_binding_count), 0);
@@ -3430,7 +3474,59 @@ index 1774f97..cc793d4 100644
      }
      buffers_shared_memory_ = builder_->createVariable(spv::NoPrecision,
                                                        features_.spirv_version >= spv::Spv_1_3
-@@ -1750,6 +1766,8 @@ void SpirvShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
+@@ -509,10 +562,20 @@ void SpirvShaderTranslator::StartTranslation() {
+         builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction, type_float3_,
+                                  "xe_var_tfetch_gradients_v", const_float3_0_);
+     if (register_count()) {
+-      spv::Id type_register_array =
+-          builder_->makeArrayType(type_float4_, builder_->makeUintConstant(register_count()), 1);
+-      var_main_registers_ = builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction,
+-                                                     type_register_array, "xe_var_registers");
++      if (PortSplitRegsRequested() && !current_shader().uses_register_dynamic_addressing()) {
++        // T-045: one variable per register; var_main_registers_ stays NoResult.
++        t_split_regs.reserve(register_count());
++        for (uint32_t i = 0; i < register_count(); ++i) {
++          t_split_regs.push_back(builder_->createVariable(
++              spv::NoPrecision, spv::StorageClassFunction, type_float4_,
++              fmt::format("xe_r{}", i).c_str(), const_float4_0_));
++        }
++      } else {
++        spv::Id type_register_array =
++            builder_->makeArrayType(type_float4_, builder_->makeUintConstant(register_count()), 1);
++        var_main_registers_ = builder_->createVariable(
++            spv::NoPrecision, spv::StorageClassFunction, type_register_array, "xe_var_registers");
++      }
+     }
+     if (IsSpirvRectangleListVertexLoopEnabled()) {
+       Modification shader_modification = GetSpirvShaderModification();
+@@ -793,11 +856,8 @@ std::vector<uint8_t> SpirvShaderTranslator::CompleteTranslation() {
+         builder_->createStore(const_float3_0_, var_main_tfetch_gradients_h_);
+         builder_->createStore(const_float3_0_, var_main_tfetch_gradients_v_);
+         for (uint32_t i = 0; i < register_count(); ++i) {
+-          id_vector_temp_.clear();
+-          id_vector_temp_.push_back(builder_->makeIntConstant(int(i)));
+           builder_->createStore(const_float4_0_,
+-                                builder_->createAccessChain(spv::StorageClassFunction,
+-                                                            var_main_registers_, id_vector_temp_));
++                                PortRegisterPointer(*builder_, var_main_registers_, i));  // T-045
+         }
+         uint32_t iteration_interpolators_remaining = GetModificationInterpolatorMask();
+         while (rex::bit_scan_forward(iteration_interpolators_remaining, &interpolator_index)) {
+@@ -927,12 +987,8 @@ std::vector<uint8_t> SpirvShaderTranslator::CompleteTranslation() {
+               rectangle_vertex_index_min, rectangle_vertex_index_max);
+           spv::Id rectangle_vertex_index_float =
+               builder_->createUnaryOp(spv::OpConvertUToF, type_float_, rectangle_vertex_index);
+-          id_vector_temp_.clear();
+-          id_vector_temp_.push_back(const_int_0_);
+-          id_vector_temp_.push_back(const_int_0_);
+           builder_->createStore(rectangle_vertex_index_float,
+-                                builder_->createAccessChain(spv::StorageClassFunction,
+-                                                            var_main_registers_, id_vector_temp_));
++                                PortRegisterPointer(*builder_, var_main_registers_, 0, 0));  // T-045
+         }
+ 
+         if (has_main_switch) {
+@@ -1750,6 +1806,8 @@ void SpirvShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
    builder_->addMemberName(type_struct_per_vertex, kOutputPerVertexMemberPosition, "gl_Position");
    builder_->addMemberDecoration(type_struct_per_vertex, kOutputPerVertexMemberPosition,
                                  spv::DecorationBuiltIn, spv::BuiltInPosition);
@@ -3439,7 +3535,101 @@ index 1774f97..cc793d4 100644
    if (output_per_vertex_member_clip_distance_ != UINT32_MAX) {
      builder_->addMemberName(type_struct_per_vertex, output_per_vertex_member_clip_distance_,
                              "gl_ClipDistance");
-@@ -4083,6 +4101,32 @@ spv::Id SpirvShaderTranslator::LoadUint32FromSharedMemory(spv::Id address_dwords
+@@ -1795,11 +1853,8 @@ void SpirvShaderTranslator::StartVertexOrTessEvalShaderInMain() {
+   // Zero general-purpose registers to prevent crashes when the game
+   // references them after only initializing them conditionally.
+   for (uint32_t i = 0; i < register_count(); ++i) {
+-    id_vector_temp_.clear();
+-    id_vector_temp_.push_back(builder_->makeIntConstant(int(i)));
+-    builder_->createStore(
+-        const_float4_0_, builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
+-                                                     id_vector_temp_));
++    builder_->createStore(const_float4_0_,
++                          PortRegisterPointer(*builder_, var_main_registers_, i));  // T-045
+   }
+ 
+   if (!IsSpirvComputeShader()) {
+@@ -1860,12 +1915,8 @@ void SpirvShaderTranslator::StartVertexOrTessEvalShaderInMain() {
+   if (register_count()) {
+     auto store_register_component = [this](uint32_t register_index, uint32_t component,
+                                            spv::Id value) {
+-      id_vector_temp_.clear();
+-      id_vector_temp_.push_back(builder_->makeIntConstant(int(register_index)));
+-      id_vector_temp_.push_back(builder_->makeIntConstant(int(component)));
+-      builder_->createStore(
+-          value, builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
+-                                             id_vector_temp_));
++      builder_->createStore(value, PortRegisterPointer(*builder_, var_main_registers_,
++                                                       register_index, int(component)));  // T-045
+     };
+     if (IsSpirvTessEvalShader()) {
+       auto load_tess_coord_component = [this](uint32_t component) {
+@@ -3171,14 +3222,12 @@ void SpirvShaderTranslator::StartFragmentShaderInMain() {
+     if (i == param_gen_interpolator) {
+       continue;
+     }
+-    id_vector_temp_.clear();
+-    id_vector_temp_.push_back(builder_->makeIntConstant(int(i)));
+-    builder_->createStore(
++    spv::Id interpolator_value =
+         (i < xenos::kMaxInterpolators && (interpolator_mask & (UINT32_C(1) << i)))
+             ? builder_->createLoad(input_output_interpolators_[i], spv::NoPrecision)
+-            : const_float4_0_,
+-        builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
+-                                    id_vector_temp_));
++            : const_float4_0_;
++    builder_->createStore(interpolator_value,
++                          PortRegisterPointer(*builder_, var_main_registers_, i));  // T-045
+   }
+ 
+   // Pixel parameters.
+@@ -3293,11 +3342,8 @@ void SpirvShaderTranslator::StartFragmentShaderInMain() {
+     id_vector_temp_.push_back(param_gen_z);
+     id_vector_temp_.push_back(param_gen_w);
+     spv::Id param_gen = builder_->createCompositeConstruct(type_float4_, id_vector_temp_);
+-    id_vector_temp_.clear();
+-    id_vector_temp_.push_back(builder_->makeIntConstant(int(param_gen_interpolator)));
+-    builder_->createStore(
+-        param_gen, builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
+-                                               id_vector_temp_));
++    builder_->createStore(param_gen, PortRegisterPointer(*builder_, var_main_registers_,
++                                                         param_gen_interpolator));  // T-045
+   }
+ 
+   if (!edram_fragment_shader_interlock_) {
+@@ -3504,6 +3550,17 @@ spv::Id SpirvShaderTranslator::LoadOperandStorage(const InstructionOperand& oper
+   spv::Id vec4_pointer = spv::NoResult;
+   switch (operand.storage_source) {
+     case InstructionStorageSource::kRegister:
++      if (!t_split_regs.empty()) {
++        // T-045: no dynamic addressing in this shader, so the index is absolute.
++        assert_true(operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute);
++        vec4_pointer =
++            PortRegisterPointer(*builder_, var_main_registers_, operand.storage_index);
++        if (vec4_pointer == spv::NoResult) {
++          assert_always("T-045: register index out of range");
++          return const_float4_0_;
++        }
++        break;
++      }
+       assert_true(var_main_registers_ != spv::NoResult);
+       id_vector_temp_util_.clear();
+       // Array element.
+@@ -3619,6 +3676,13 @@ void SpirvShaderTranslator::StoreResult(const InstructionResult& result, spv::Id
+     case InstructionStorageTarget::kNone:
+       break;
+     case InstructionStorageTarget::kRegister: {
++      if (!t_split_regs.empty()) {
++        // T-045: absolute index (no dynamic addressing in this shader); out of range -> dropped
++        // (target_pointer stays NoResult, handled below).
++        assert_true(result.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute);
++        target_pointer = PortRegisterPointer(*builder_, var_main_registers_, result.storage_index);
++        break;
++      }
+       assert_true(var_main_registers_ != spv::NoResult);
+       // Must call GetStorageAddressingIndex first because of
+       // id_vector_temp_util_ usage in it.
+@@ -4083,6 +4147,32 @@ spv::Id SpirvShaderTranslator::LoadUint32FromSharedMemory(spv::Id address_dwords
        spv::OpBitwiseAnd, type_int_, address_dwords_int,
        builder_->makeIntConstant(int((uint32_t(1) << binding_address_bits) - 1)));
  
@@ -8311,7 +8501,7 @@ index b49e033..5f77ae6 100644
    if (rendering_info->colorAttachmentCount) {
      std::memcpy(args_ptr + color_attachments_offset, rendering_info->pColorAttachments,
 diff --git a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
-index 91ac08f..fda5f04 100644
+index 91ac08f..0b98a0f 100644
 --- a/src/graphics/vulkan/pipeline_cache.cpp
 +++ b/src/graphics/vulkan/pipeline_cache.cpp
 @@ -13,7 +13,12 @@
@@ -8772,7 +8962,24 @@ index 91ac08f..fda5f04 100644
  
    // Perform translation.
    // If this fails the shader will be marked as invalid and ignored later.
-@@ -1485,34 +1773,7 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
+@@ -1245,6 +1533,16 @@ bool VulkanPipelineCache::TranslateAnalyzedShader(SpirvShaderTranslator& transla
+   if (translation.GetOrCreateShaderModule() == VK_NULL_HANDLE) {
+     return false;
+   }
++  // T-045: dump translated SPIR-V for offline validation (spirv-val) when dump_shaders is set,
++  // and log the register-storage mode once.
++  static std::once_flag s_split_regs_logged;
++  std::call_once(s_split_regs_logged, []() {
++    REXGPU_INFO("[port-split-regs] requested={}",
++                int(rex::cvar::Query<bool>("vulkan_spirv_split_registers")));
++  });
++  if (!REXCVAR_GET(dump_shaders).empty()) {
++    translation.Dump(REXCVAR_GET(dump_shaders), "vk");
++  }
+ 
+   // TODO(Triang3l): Log that the shader has been successfully translated in
+   // common code.
+@@ -1485,34 +1783,7 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
      bool cull_back = pa_su_sc_mode_cntl.cull_back;
      description_out.cull_front = cull_front;
      description_out.cull_back = cull_back;
@@ -8808,7 +9015,7 @@ index 91ac08f..fda5f04 100644
      description_out.front_face_clockwise = pa_su_sc_mode_cntl.face != 0;
    } else {
      description_out.polygon_mode = PipelinePolygonMode::kFill;
-@@ -1601,8 +1862,7 @@ bool VulkanPipelineCache::ArePipelineRequirementsMet(const PipelineDescription&
+@@ -1601,8 +1872,7 @@ bool VulkanPipelineCache::ArePipelineRequirementsMet(const PipelineDescription&
      return false;
    }
  
@@ -8818,7 +9025,7 @@ index 91ac08f..fda5f04 100644
      return false;
    }
  
-@@ -3213,7 +3473,12 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+@@ -3213,7 +3483,12 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
        assert_unhandled_case(description.primitive_topology);
        return false;
    }
@@ -8831,7 +9038,7 @@ index 91ac08f..fda5f04 100644
  
    VkPipelineViewportStateCreateInfo viewport_state;
    viewport_state.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-@@ -3456,6 +3721,10 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+@@ -3456,6 +3731,10 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
    pipeline_create_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
    pipeline_create_info.pNext = use_dynamic_rendering ? &pipeline_rendering_create_info : nullptr;
    pipeline_create_info.flags = 0;
@@ -8842,7 +9049,7 @@ index 91ac08f..fda5f04 100644
    pipeline_create_info.stageCount = shader_stage_count;
    pipeline_create_info.pStages = shader_stages.data();
    pipeline_create_info.pVertexInputState = &vertex_input_state;
-@@ -3480,8 +3749,14 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+@@ -3480,8 +3759,14 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
    const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
    const VkDevice device = vulkan_device->device();
    VkPipeline pipeline;
@@ -8859,7 +9066,7 @@ index 91ac08f..fda5f04 100644
    if (create_result != VK_SUCCESS) {
      uint64_t ps_hash = creation_arguments.pixel_shader
                             ? creation_arguments.pixel_shader->shader().ucode_data_hash()
-@@ -3497,6 +3772,23 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+@@ -3497,6 +3782,23 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
          uint32_t(use_dynamic_rendering));
      return false;
    }
@@ -8883,7 +9090,7 @@ index 91ac08f..fda5f04 100644
    bool was_placeholder =
        creation_arguments.pipeline->second.is_placeholder.load(std::memory_order_acquire);
    VkPipeline old_pipeline =
-@@ -3507,7 +3799,8 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+@@ -3507,7 +3809,8 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
      creation_arguments.pipeline->second.is_placeholder.store(true, std::memory_order_release);
    } else {
      creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);

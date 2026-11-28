@@ -58,3 +58,9 @@ Install `spirv-tools` (`brew install spirv-tools`) for `spirv-val` / `spirv-dis`
 cmake --build sdk/rexglue-sdk/out/build/android-arm64 --target rexruntime rexgpu-xenos -j8
 ```
 Success = no `error:` lines; then `.clinerules/20-build-deploy.md`.
+
+## Review (Claude Code, 2026-11-28)
+- Implemented as written: `thread_local std::vector<spv::Id> t_split_regs` + `PortRegisterPointer` helper in `spirv_translator.cpp`; all nine sites converted; header untouched. Added (instrumentation): Vulkan `dump_shaders` output in `VulkanPipelineCache::TranslateAnalyzedShader` and a one-time `[port-split-regs]` line.
+- Correction to the card: with the cvar off the SPIR-V is semantically unchanged but not byte-identical (the helper changes instruction order / IDs), so the first off launch compiled cold.
+- Validation: `spirv-val` 1,321 / 1,321; screenshots correct in all six launches; 0 failures.
+- Run 103bo: −0.5 ms (−0.4 / −0.6), below the 1.0 ms bar; PS stats improve, VS stats don't. Default stays off.
