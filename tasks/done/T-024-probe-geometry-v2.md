@@ -1,6 +1,6 @@
 # T-024 (= T-022 v2, probe P3 rerun): fragment vs vertex/draw cost of the main RT, one launch
 
-**Run:** Run 103ak   **Type:** **probe** (behavior change, cvar-gated, default off; breaks visuals on purpose; never shipped). **Needs the user's OK.** Build tag `R103ak-probe-geo2`.
+**Run:** Run 103ak   **Type:** **probe** (behavior change, cvar-gated, default off; breaks visuals on purpose; never shipped). Approved by the user 2026-11-27. Build tag `R103ak-probe-geo2`.
 **Written by:** Claude Code, 2026-11-27 (proposed after T-023; not approved yet)
 
 ## Why a rerun
@@ -39,3 +39,7 @@ Idle defaults to 3 arms × 5 windows × 2 s × 4 + 10 = 130 s. `perf_rp_seq_peri
 
 ## Do not touch
 - `port/generated/**`, `include/rex/**`, transfer passes, the default path (cvar 0 = identical to `R103aj-ab`).
+
+## Act report (Claude Code, 2026-11-27)
+- Implemented as specified in `src/graphics/vulkan/command_processor.cpp` (main-pass flag set in `PortRpSeqBegin`, cleared in `PortRpSeqEnd`; probe in `IssueDraw`; `[port-probe-geo]` every window). Build tag `R103ak-probe-geo2`. One run (`toohuman_070`), then reverted (`git checkout -- src`), rebuilt and redeployed `R103aj-ab` (APK libs `cmp` ok, no `probe_geom_pass` string). Patch: `docs/history/probes/T-024_probe_geometry_pass_v2.patch`.
+- Result: Run 103ak in RUN_LOG. Sanity expectations met (B `applied=3231/f`, C `skipped≈1605/f`, A geometry pass 15.63–16.05 ms).
