@@ -67,3 +67,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-026 | Replayed-command counts per main-RT pass (`[port-perf-dcb]`), tag `R103am-dcb` | SDK `fda4a4d`, `run-103am` |
 | T-027 | Redundant index-bind elision, cvar `vulkan_elide_redundant_index_binds` (default off; no gain, Run 103an), tag `R103an-ibelide` | SDK `5ae3100`, `run-103an` |
 | T-028 | **Probe** P5, constants set bound once per main-RT pass (`R103ao-probe-const`, reverted; patch archived) | `run-103ao` |
+| T-029 | Render-stage traces paired with rp-seq (`pair_rpseq.py`) + one-triangle probe (`R103ap-probe-tri-rs`, reverted; patch archived) | `run-103ap` |
