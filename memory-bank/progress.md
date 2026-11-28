@@ -83,4 +83,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-041 | **Probe** trivial VS: translated VS costs ~10 ms/f on the main RT (~3.3 µs/draw) | `run-103bg` |
 | T-042 | **Probe** VS strip: fetch ~4.4 ms (binding switch ~2.9), constants ~0.6, rest ~5.2 ms | `run-103bh`, `run-103bi` |
 | — | Audit `docs/AUDIT_2026_11_28.md` reviewed; RUN_LOG 103au/103av corrected; memory bank pruned; `thor_bench.sh` screenshot check | project (this commit) |
-
+| T-043 | Driver shader stats per pipeline (`[port-pso-stats]`, cvar `vulkan_pipeline_stats`, `scripts/android/pso_stats.py`), `thor_bench.sh --compile-wait`, tag `R103bj-psostats`; Run 103bj: switch = 4 loads per dword, scratch rare | SDK (this commit), `run-103bj` |

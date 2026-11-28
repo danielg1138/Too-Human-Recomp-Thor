@@ -1502,7 +1502,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..0d05e4b 100644
+index a744375..c9a94ab 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -2263,7 +2263,7 @@ index a744375..0d05e4b 100644
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103bb-t031off date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103bj-psostats date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
@@ -8241,7 +8241,7 @@ index b49e033..5f77ae6 100644
    if (rendering_info->colorAttachmentCount) {
      std::memcpy(args_ptr + color_attachments_offset, rendering_info->pColorAttachments,
 diff --git a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
-index 91ac08f..87baa3f 100644
+index 91ac08f..fda5f04 100644
 --- a/src/graphics/vulkan/pipeline_cache.cpp
 +++ b/src/graphics/vulkan/pipeline_cache.cpp
 @@ -13,7 +13,12 @@
@@ -8265,7 +8265,7 @@ index 91ac08f..87baa3f 100644
  #include <rex/thread.h>
  #include <rex/memory.h>
  #include <rex/graphics/util/draw.h>
-@@ -59,6 +65,149 @@ REXCVAR_DEFINE_BOOL(vulkan_tessellation_wireframe, false, "GPU/Vulkan",
+@@ -59,6 +65,242 @@ REXCVAR_DEFINE_BOOL(vulkan_tessellation_wireframe, false, "GPU/Vulkan",
                      "Render tessellation as wireframe")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
@@ -8307,6 +8307,99 @@ index 91ac08f..87baa3f 100644
 +    n.fetch_add(1, std::memory_order_relaxed);
 +  }
 +};
++
++// T-043: driver shader statistics per pipeline (VK_KHR_pipeline_executable_properties). The
++// device enables the extension only with the startup cvar vulkan_pipeline_stats (defined in
++// vulkan_device.cpp, read here by name); without it the function pointers stay null.
++std::once_flag s_pso_stats_once;
++PFN_vkGetPipelineExecutablePropertiesKHR s_pfn_pso_exe_props = nullptr;
++PFN_vkGetPipelineExecutableStatisticsKHR s_pfn_pso_exe_stats = nullptr;
++std::atomic<bool> s_pso_stats_defs_logged{false};
++
++bool PortPsoStatsEnabled(const rex::ui::vulkan::VulkanDevice* vulkan_device) {
++  std::call_once(s_pso_stats_once, [vulkan_device]() {
++    if (!rex::cvar::Query<bool>("vulkan_pipeline_stats")) return;
++    const VkDevice device = vulkan_device->device();
++    const auto& ifn = vulkan_device->vulkan_instance()->functions();
++    s_pfn_pso_exe_props = PFN_vkGetPipelineExecutablePropertiesKHR(
++        ifn.vkGetDeviceProcAddr(device, "vkGetPipelineExecutablePropertiesKHR"));
++    s_pfn_pso_exe_stats = PFN_vkGetPipelineExecutableStatisticsKHR(
++        ifn.vkGetDeviceProcAddr(device, "vkGetPipelineExecutableStatisticsKHR"));
++    if (!s_pfn_pso_exe_props || !s_pfn_pso_exe_stats) {
++      s_pfn_pso_exe_props = nullptr;
++      s_pfn_pso_exe_stats = nullptr;
++    }
++    REXGPU_INFO("[port-pso-stats] pipeline side on={}", int(s_pfn_pso_exe_props != nullptr));
++  });
++  return s_pfn_pso_exe_props != nullptr;
++}
++
++std::string PortPsoStatName(const char* name) {
++  std::string out(name);
++  for (char& c : out) {
++    if (c == ' ' || c == '=' || c == ';' || c == '|') c = '_';
++  }
++  return out;
++}
++
++void PortPsoStatsLog(VkDevice device, VkPipeline pipeline, const std::string& prefix) {
++  VkPipelineInfoKHR pipeline_info = {VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR};
++  pipeline_info.pipeline = pipeline;
++  uint32_t exe_count = 0;
++  if (s_pfn_pso_exe_props(device, &pipeline_info, &exe_count, nullptr) != VK_SUCCESS) {
++    REXGPU_WARN("[port-pso-stats] {} | executables query failed", prefix);
++    return;
++  }
++  std::vector<VkPipelineExecutablePropertiesKHR> exes(
++      exe_count, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR});
++  if (exe_count && s_pfn_pso_exe_props(device, &pipeline_info, &exe_count, exes.data()) !=
++                       VK_SUCCESS) {
++    REXGPU_WARN("[port-pso-stats] {} | executables read failed", prefix);
++    return;
++  }
++  const bool log_defs = !s_pso_stats_defs_logged.exchange(true);
++  std::string line = prefix;
++  for (uint32_t i = 0; i < exe_count; ++i) {
++    VkPipelineExecutableInfoKHR exe_info = {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR};
++    exe_info.pipeline = pipeline;
++    exe_info.executableIndex = i;
++    uint32_t stat_count = 0;
++    if (s_pfn_pso_exe_stats(device, &exe_info, &stat_count, nullptr) != VK_SUCCESS) continue;
++    std::vector<VkPipelineExecutableStatisticKHR> stats(
++        stat_count, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR});
++    if (stat_count &&
++        s_pfn_pso_exe_stats(device, &exe_info, &stat_count, stats.data()) != VK_SUCCESS) {
++      continue;
++    }
++    const std::string exe_name = PortPsoStatName(exes[i].name);
++    line += fmt::format("{} {}(st=0x{:X} sg={}):", i ? ";" : " |", exe_name,
++                        uint32_t(exes[i].stages), exes[i].subgroupSize);
++    for (const VkPipelineExecutableStatisticKHR& st : stats) {
++      const std::string name = PortPsoStatName(st.name);
++      switch (st.format) {
++        case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR:
++          line += fmt::format(" {}={}", name, st.value.b32 ? 1 : 0);
++          break;
++        case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR:
++          line += fmt::format(" {}={}", name, st.value.i64);
++          break;
++        case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR:
++          line += fmt::format(" {}={}", name, st.value.u64);
++          break;
++        case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR:
++          line += fmt::format(" {}={:.3f}", name, st.value.f64);
++          break;
++        default:
++          line += fmt::format(" {}=?", name);
++          break;
++      }
++      if (log_defs) {
++        REXGPU_INFO("[port-pso-stats-def] {}: {} = {}", exe_name, name, st.description);
++      }
++    }
++  }
++  REXGPU_INFO("{}", line);
++}
 +
 +void PortPcacheSave(const char* reason) {
 +  std::lock_guard<std::mutex> lock(s_pcache_save_mutex);
@@ -8415,7 +8508,7 @@ index 91ac08f..87baa3f 100644
  namespace rex::graphics::vulkan {
  
  namespace {
-@@ -71,6 +220,12 @@ void main() {
+@@ -71,6 +313,12 @@ void main() {
  }
  )";
  
@@ -8428,7 +8521,7 @@ index 91ac08f..87baa3f 100644
  constexpr bool IsTriangleDomainHostVertexShaderType(
      Shader::HostVertexShaderType host_vertex_shader_type) {
    return host_vertex_shader_type == Shader::HostVertexShaderType::kTriangleDomainCPIndexed ||
-@@ -376,6 +531,9 @@ bool VulkanPipelineCache::Initialize() {
+@@ -376,6 +624,9 @@ bool VulkanPipelineCache::Initialize() {
        creation_thread_count = std::min(uint32_t(REXCVAR_GET(vulkan_pipeline_creation_threads)),
                                         logical_processor_count);
      }
@@ -8438,7 +8531,7 @@ index 91ac08f..87baa3f 100644
      for (size_t i = 0; i < creation_thread_count; ++i) {
        std::unique_ptr<rex::thread::Thread> creation_thread =
            rex::thread::Thread::Create({}, [this, i]() { CreationThread(i); });
-@@ -411,6 +569,12 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -411,6 +662,12 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
    bool edram_fragment_shader_interlock =
        render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
  
@@ -8451,7 +8544,7 @@ index 91ac08f..87baa3f 100644
    // Initialize the pipeline storage stream - read pipeline descriptions and
    // collect used shader modifications to translate.
    std::vector<PipelineStoredDescription> pipeline_stored_descriptions;
-@@ -427,6 +591,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -427,6 +684,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
          rex::path_to_utf8(pipeline_storage_file_path));
      return;
    }
@@ -8459,7 +8552,7 @@ index 91ac08f..87baa3f 100644
    pipeline_storage_file_flush_needed_ = false;
    // 'XEPS'.
    const uint32_t pipeline_storage_magic = 0x53504558;
-@@ -512,6 +677,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -512,6 +770,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
      pipeline_storage_file_ = nullptr;
      return;
    }
@@ -8467,7 +8560,7 @@ index 91ac08f..87baa3f 100644
    ++shader_storage_index_;
    shader_storage_file_flush_needed_ = false;
    struct {
-@@ -622,6 +788,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -622,6 +881,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
    }
  
    if (!pipeline_creations.empty()) {
@@ -8477,7 +8570,7 @@ index 91ac08f..87baa3f 100644
      {
        std::lock_guard<std::mutex> lock(creation_request_lock_);
        startup_loading_ = true;
-@@ -640,6 +809,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -640,6 +902,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
        creation_thread_count = std::min(uint32_t(REXCVAR_GET(vulkan_pipeline_creation_threads)),
                                         logical_processor_count);
      }
@@ -8487,7 +8580,7 @@ index 91ac08f..87baa3f 100644
      if (!blocking) {
        // Vulkan currently doesn't support deferred pipeline handles at draw time,
        // so complete preload creation regardless of blocking mode.
-@@ -681,6 +853,16 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -681,6 +946,16 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
  
      REXGPU_INFO("Created {} graphics pipelines from Vulkan storage ({} requested)",
                  created_pipeline_count.load(), pipeline_creations.size());
@@ -8504,7 +8597,7 @@ index 91ac08f..87baa3f 100644
      {
        std::lock_guard<std::mutex> lock(creation_request_lock_);
        startup_loading_ = false;
-@@ -715,6 +897,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -715,6 +990,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
  }
  
  void VulkanPipelineCache::ShutdownShaderStorage() {
@@ -8512,7 +8605,7 @@ index 91ac08f..87baa3f 100644
    if (storage_write_thread_) {
      {
        std::lock_guard<std::mutex> lock(storage_write_request_lock_);
-@@ -765,7 +948,7 @@ void VulkanPipelineCache::EndSubmission() {
+@@ -765,7 +1041,7 @@ void VulkanPipelineCache::EndSubmission() {
        std::lock_guard<std::mutex> lock(creation_request_lock_);
        startup_loading = startup_loading_;
      }
@@ -8521,7 +8614,7 @@ index 91ac08f..87baa3f 100644
        creation_request_cond_.notify_one();
      } else {
        // Help worker threads on the processor thread to reduce warm-up latency.
-@@ -828,7 +1011,7 @@ void VulkanPipelineCache::Shutdown() {
+@@ -828,7 +1104,7 @@ void VulkanPipelineCache::Shutdown() {
    last_pipeline_ = nullptr;
    for (const auto& pipeline_pair : pipelines_) {
      VkPipeline pipeline = pipeline_pair.second.pipeline.load(std::memory_order_acquire);
@@ -8530,7 +8623,7 @@ index 91ac08f..87baa3f 100644
        dfn.vkDestroyPipeline(device, pipeline, nullptr);
      }
    }
-@@ -1112,7 +1295,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
+@@ -1112,7 +1388,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
    }
  
    bool use_async = REXCVAR_GET(async_shader_compilation) && !creation_threads_.empty() &&
@@ -8539,7 +8632,7 @@ index 91ac08f..87baa3f 100644
    uint8_t async_priority = pipeline_util::kPriorityLowest;
    if (use_async) {
      uint32_t bound_rts =
-@@ -1130,11 +1313,27 @@ bool VulkanPipelineCache::ConfigurePipeline(
+@@ -1130,11 +1406,27 @@ bool VulkanPipelineCache::ConfigurePipeline(
      VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
      if (found_pipeline == VK_NULL_HANDLE) {
        PipelineCreationArguments creation_arguments;
@@ -8570,7 +8663,7 @@ index 91ac08f..87baa3f 100644
      }
      const PipelineLayoutProvider* found_pipeline_layout =
          it->second.pipeline_layout.load(std::memory_order_acquire);
-@@ -1159,21 +1358,16 @@ bool VulkanPipelineCache::ConfigurePipeline(
+@@ -1159,21 +1451,16 @@ bool VulkanPipelineCache::ConfigurePipeline(
    bool queued_async_creation = false;
    if (use_async) {
      creation_arguments_real.priority = async_priority;
@@ -8601,7 +8694,7 @@ index 91ac08f..87baa3f 100644
    }
  
    if (!queued_async_creation && !EnsurePipelineCreated(creation_arguments_real)) {
-@@ -1235,6 +1429,7 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
+@@ -1235,6 +1522,7 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
  bool VulkanPipelineCache::TranslateAnalyzedShader(SpirvShaderTranslator& translator,
                                                    VulkanShader::VulkanTranslation& translation) {
    VulkanShader& shader = static_cast<VulkanShader&>(translation.shader());
@@ -8609,7 +8702,7 @@ index 91ac08f..87baa3f 100644
  
    // Perform translation.
    // If this fails the shader will be marked as invalid and ignored later.
-@@ -1485,34 +1680,7 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
+@@ -1485,34 +1773,7 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
      bool cull_back = pa_su_sc_mode_cntl.cull_back;
      description_out.cull_front = cull_front;
      description_out.cull_back = cull_back;
@@ -8645,7 +8738,7 @@ index 91ac08f..87baa3f 100644
      description_out.front_face_clockwise = pa_su_sc_mode_cntl.face != 0;
    } else {
      description_out.polygon_mode = PipelinePolygonMode::kFill;
-@@ -1601,8 +1769,7 @@ bool VulkanPipelineCache::ArePipelineRequirementsMet(const PipelineDescription&
+@@ -1601,8 +1862,7 @@ bool VulkanPipelineCache::ArePipelineRequirementsMet(const PipelineDescription&
      return false;
    }
  
@@ -8655,7 +8748,7 @@ index 91ac08f..87baa3f 100644
      return false;
    }
  
-@@ -3213,7 +3380,12 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+@@ -3213,7 +3473,12 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
        assert_unhandled_case(description.primitive_topology);
        return false;
    }
@@ -8668,7 +8761,18 @@ index 91ac08f..87baa3f 100644
  
    VkPipelineViewportStateCreateInfo viewport_state;
    viewport_state.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-@@ -3480,8 +3652,14 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+@@ -3456,6 +3721,10 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+   pipeline_create_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+   pipeline_create_info.pNext = use_dynamic_rendering ? &pipeline_rendering_create_info : nullptr;
+   pipeline_create_info.flags = 0;
++  const bool port_pso_stats = PortPsoStatsEnabled(vulkan_device);  // T-043
++  if (port_pso_stats) {
++    pipeline_create_info.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
++  }
+   pipeline_create_info.stageCount = shader_stage_count;
+   pipeline_create_info.pStages = shader_stages.data();
+   pipeline_create_info.pVertexInputState = &vertex_input_state;
+@@ -3480,8 +3749,14 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
    const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
    const VkDevice device = vulkan_device->device();
    VkPipeline pipeline;
@@ -8685,7 +8789,31 @@ index 91ac08f..87baa3f 100644
    if (create_result != VK_SUCCESS) {
      uint64_t ps_hash = creation_arguments.pixel_shader
                             ? creation_arguments.pixel_shader->shader().ucode_data_hash()
-@@ -3507,7 +3685,8 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+@@ -3497,6 +3772,23 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+         uint32_t(use_dynamic_rendering));
+     return false;
+   }
++  if (port_pso_stats && !creating_placeholder) {  // T-043
++    const Shader& vs = creation_arguments.vertex_shader->shader();
++    const VulkanShader::VulkanTranslation* pst = creation_arguments.pixel_shader;
++    PortPsoStatsLog(
++        device, pipeline,
++        fmt::format("[port-pso-stats] vs={:016X} ps={:016X} vs_spv={} ps_spv={} vs_regs={} "
++                    "vs_dyn={} vs_labels={} ps_regs={} ps_dyn={} ps_labels={} gs={} tess={}",
++                    vs.ucode_data_hash(), pst ? pst->shader().ucode_data_hash() : 0,
++                    creation_arguments.vertex_shader->translated_binary().size(),
++                    pst ? pst->translated_binary().size() : 0,
++                    vs.register_static_address_bound(),
++                    int(vs.uses_register_dynamic_addressing()), vs.label_addresses().size(),
++                    pst ? pst->shader().register_static_address_bound() : 0,
++                    pst ? int(pst->shader().uses_register_dynamic_addressing()) : 0,
++                    pst ? pst->shader().label_addresses().size() : 0,
++                    uint32_t(description.geometry_shader), int(tessellated)));
++  }
+   bool was_placeholder =
+       creation_arguments.pipeline->second.is_placeholder.load(std::memory_order_acquire);
+   VkPipeline old_pipeline =
+@@ -3507,7 +3799,8 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
      creation_arguments.pipeline->second.is_placeholder.store(true, std::memory_order_release);
    } else {
      creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
@@ -12791,10 +12919,10 @@ index b94fe9e..0c40a4e 100644
  
    rex::InitLogging(log_config);
 diff --git a/src/ui/vulkan/vulkan_device.cpp b/src/ui/vulkan/vulkan_device.cpp
-index 8197bb4..faedc71 100644
+index 8197bb4..76591a2 100644
 --- a/src/ui/vulkan/vulkan_device.cpp
 +++ b/src/ui/vulkan/vulkan_device.cpp
-@@ -36,6 +36,11 @@ REXCVAR_DEFINE_BOOL(vulkan_require_geometry_shader, !REX_PLATFORM_MAC, "UI/Vulka
+@@ -36,11 +36,22 @@ REXCVAR_DEFINE_BOOL(vulkan_require_geometry_shader, !REX_PLATFORM_MAC, "UI/Vulka
                      "Require geometryShader support for Vulkan GPU emulation (disable to allow "
                      "fallback primitive emulation paths)")
      .lifecycle(rex::cvar::Lifecycle::kInitOnly);
@@ -12806,7 +12934,56 @@ index 8197bb4..faedc71 100644
  REXCVAR_DEFINE_BOOL(vulkan_require_fill_mode_non_solid, !REX_PLATFORM_MAC, "UI/Vulkan",
                      "Require fillModeNonSolid support for Vulkan GPU emulation (disable to "
                      "allow fallback to solid fill for line/point polygon modes)")
-@@ -484,6 +489,16 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+ 
++REXCVAR_DEFINE_BOOL(vulkan_pipeline_stats, false, "UI/Vulkan",
++                    "T-043: enable VK_KHR_pipeline_executable_properties and log the driver's "
++                    "per-pipeline shader statistics ([port-pso-stats]); changes the pipeline "
++                    "cache key, so use with vulkan_pipeline_cache_file = false")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
+ namespace rex {
+ namespace ui {
+ namespace vulkan {
+@@ -171,12 +182,17 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+ 
+   bool ext_KHR_portability_subset = false;
+   bool ext_1_2_KHR_driver_properties = false;
++  bool ext_KHR_pipeline_executable_properties = false;  // T-043
+   if (get_physical_device_properties2_supported) {
+     // #164. Must be enabled according to the specification if the physical
+     // device is a portability subset one.
+     XE_UI_VULKAN_LOCAL_EXTENSION(KHR_portability_subset)
+     // #197
+     XE_UI_VULKAN_LOCAL_PROMOTED_EXTENSION(KHR_driver_properties, 1, 2)
++    if (REXCVAR_GET(vulkan_pipeline_stats)) {
++      // #270. T-043, only on request (default builds unchanged).
++      XE_UI_VULKAN_LOCAL_EXTENSION(KHR_pipeline_executable_properties)
++    }
+   }
+ 
+   // Used by the Vulkan Memory Allocator and potentially by Xenia.
+@@ -335,6 +351,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+   VulkanFeatures<VkPhysicalDeviceRobustness2FeaturesEXT,
+                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT>
+       features_EXT_robustness2;
++  VulkanFeatures<VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR,
++                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR>
++      features_KHR_pipeline_executable_properties;  // T-043
+ 
+   if (get_physical_device_properties2_supported) {
+     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
+@@ -376,6 +395,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+     if (device->extensions_.ext_EXT_robustness2) {
+       features_EXT_robustness2.Link(supported_features_2, device_create_info);
+     }
++    if (ext_KHR_pipeline_executable_properties) {  // T-043
++      features_KHR_pipeline_executable_properties.Link(supported_features_2, device_create_info);
++    }
+     ifn.vkGetPhysicalDeviceProperties2(physical_device, &properties_2);
+     ifn.vkGetPhysicalDeviceFeatures2(physical_device, &supported_features_2);
+   }
+@@ -484,6 +506,16 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
      device->queue_families_[device->queue_family_sparse_binding_].queues.resize(std::max(
          size_t(1), device->queue_families_[device->queue_family_sparse_binding_].queues.size()));
    }
@@ -12823,7 +13000,7 @@ index 8197bb4..faedc71 100644
  
    size_t max_enabled_queues_per_family = 0;
    for (const QueueFamily& queue_family : device->queue_families_) {
-@@ -506,6 +521,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+@@ -506,6 +538,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
      queue_create_info.queueCount = uint32_t(queue_family.queues.size());
      queue_create_info.pQueuePriorities = queue_priorities.data();
    }
@@ -12836,6 +13013,21 @@ index 8197bb4..faedc71 100644
    device_create_info.queueCreateInfoCount = uint32_t(queue_create_infos.size());
    device_create_info.pQueueCreateInfos = queue_create_infos.data();
  
+@@ -731,6 +769,14 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+     }
+   }
+ 
++  if (REXCVAR_GET(vulkan_pipeline_stats)) {  // T-043
++    features_KHR_pipeline_executable_properties.enabled.pipelineExecutableInfo =
++        features_KHR_pipeline_executable_properties.supported.pipelineExecutableInfo;
++    REXLOG_INFO("[port-pso-stats] device ext={} feature={}",
++                int(ext_KHR_pipeline_executable_properties),
++                int(features_KHR_pipeline_executable_properties.enabled.pipelineExecutableInfo));
++  }
++
+ #undef XE_UI_VULKAN_LIMIT
+ #undef XE_UI_VULKAN_ENUM_LIMIT
+ #undef XE_UI_VULKAN_FEATURE
 diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
 index 23645ef..c4aad06 100644
 --- a/src/ui/vulkan/vulkan_presenter.cpp

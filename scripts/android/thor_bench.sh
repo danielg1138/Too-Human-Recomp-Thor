@@ -12,6 +12,7 @@
 #   --ab "cvar=v1,v2[,v3]"  T-023 in-launch A/B: cycle cvar through the values every --ab-period
 #                       windows (via ab_cvar/ab_values/ab_period_windows in the toml; restored after)
 #   --ab-period N       stats windows per arm (default 5)
+#   --compile-wait S    cap for the shader compile before the first window (default 420)
 #   --cool              wait until cpu-1-9 <= 41 C and gpuss-0 <= 40 C before launch (20 min cap)
 #   --no-session-abort  continue even if the session check says SLOW
 #   --no-launch         don't launch: wait (10 min cap) for the game to be started by someone else
@@ -24,7 +25,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 LABEL="${1:?usage: thor_bench.sh LABEL [options]}"; shift
-TAG=""; TOML_EXTRA="log_max_file_size_mb = 64"; ATTRACT=60; IDLE=""; AB=""; AB_PERIOD=5; COOL=0; SESSION_ABORT=1; NO_LAUNCH=0; NO_LAUNCH_ATTACH=0
+TAG=""; TOML_EXTRA="log_max_file_size_mb = 64"; ATTRACT=60; IDLE=""; AB=""; AB_PERIOD=5; COOL=0; SESSION_ABORT=1; NO_LAUNCH=0; NO_LAUNCH_ATTACH=0; COMPILE_WAIT=420
 while [ $# -gt 0 ]; do
   case "$1" in
     --tag) TAG="$2"; shift 2 ;;
@@ -34,6 +35,7 @@ $2"; shift 2 ;;
     --idle) IDLE="$2"; shift 2 ;;
     --ab) AB="$2"; shift 2 ;;
     --ab-period) AB_PERIOD="$2"; shift 2 ;;
+    --compile-wait) COMPILE_WAIT="$2"; shift 2 ;;
     --cool) COOL=1; shift ;;
     --no-session-abort) SESSION_ABORT=0; shift ;;
     --no-launch) NO_LAUNCH=1; shift ;;
@@ -153,9 +155,9 @@ alive() { adb shell pidof $PKG >/dev/null 2>&1; }
 last_dpf() { adb shell "grep 'port-perf\]' $L | tail -1" | tr -d '\r' | sed -nE 's/.*draws=[0-9]+\(([0-9]+)\/f\).*/\1/p'; }
 nwin() { adb shell "grep -c 'port-perf\]' $L" 2>/dev/null | tr -d '\r'; }
 
-# 1. Shader compile: wait for the first window (7 min cap).
-end=$(( $(date +%s) + 420 ))
-while [ "$(nwin)" -lt 1 ] 2>/dev/null; do alive || abort "process died during compile"; [ $(date +%s) -lt $end ] || abort "no window after 7 min"; sleep 5; done
+# 1. Shader compile: wait for the first window (--compile-wait, default 7 min).
+end=$(( $(date +%s) + COMPILE_WAIT ))
+while [ "$(nwin)" -lt 1 ] 2>/dev/null; do alive || abort "process died during compile"; [ $(date +%s) -lt $end ] || abort "no window after ${COMPILE_WAIT} s"; sleep 5; done
 T_COMPILED=$(dev_time); log "first window at $T_COMPILED"
 if [ -n "$TAG" ]; then
   adb shell "grep -m1 'port-build' $L" | grep -q "build_tag=$TAG " || abort "build tag is not $TAG"
