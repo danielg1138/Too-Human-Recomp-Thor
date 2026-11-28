@@ -1,7 +1,7 @@
 # Active Context (update after every run)
 
 **As of:** 2026-11-28. Pruned from ~30 KB to current truth after `docs/AUDIT_2026_11_28.md`; the old run-by-run notes are in `RUN_LOG.md` and in git history of this file.
-**Last completed run:** Run 103bo (T-045 split registers: −0.5 ms, inconclusive, default off). Deployed: `R103bo-splitregs` (= R103bm + T-045 cvar off + Vulkan `dump_shaders`). **Deployed build on the Thor:** `R103bm-shmnu-on` (SDK tag `run-103bm`) = `R103bb-t031off` + T-043 (stats, default off) + T-044 (`vulkan_shared_memory_nonuniform`, **default on**): everything through T-033, T-031 vertex upload-ahead **off** by default, persisted `VkPipelineCache` (T-017), separate present queue (T-006), VFS listing cache (T-010). Device `toohuman.toml` is the original; bench save on the device.
+**Last completed run:** Run 103bp (T-046 shader draw counts). Deployed: `R103bp-shaderdraws` (= R103bm + T-045 cvar off + Vulkan `dump_shaders` + T-046 counter, off). **Deployed build on the Thor:** `R103bm-shmnu-on` (SDK tag `run-103bm`) = `R103bb-t031off` + T-043 (stats, default off) + T-044 (`vulkan_shared_memory_nonuniform`, **default on**): everything through T-033, T-031 vertex upload-ahead **off** by default, persisted `VkPipelineCache` (T-017), separate present queue (T-006), VFS listing cache (T-010). Device `toohuman.toml` is the original; bench save on the device.
 
 ## Where we are (bridge idle, 4,305 d/f, Thor `FAST` session)
 - p50 **49.7 ms**, frame GPU **45.5 ms** (T-044; was 47.9), CP busy ~28 ms. Still GPU-bound on the bridge. Combat GPU ~49–66 ms (heavy bridge combat 7,300 d/f); **boss arena GPU ~63 ms and CP busy 45–59 ms at ~8,100 d/f (Run 103bl): CPU-bound there too.**
@@ -28,6 +28,10 @@
 6. Translator cleanups, one per run, visually invariant (screenshot + `spirv-val` on `dump_shaders` output): ~~individual registers~~ (Run 103bo, T-045: −0.5 ms, inconclusive; PS scratch shaders 46 → 26, VS unchanged), next: the main loop / program-counter switch (all 7 labeled VS still use scratch), then A/B the `DontFlatten` hints. `spirv-tools` installed (Homebrew); validate with `spirv-val --target-env vulkan1.3 --uniform-buffer-standard-layout --scalar-block-layout`. Off-cvar SPIR-V isn't guaranteed byte-identical (Run 103bo): expect one cold compile per arm after a translator change.
 7. Later: resolve → host texture path (≤ ~3.9 ms), depth `xfer` (~4.9 ms). T-036 (T-031 stale-vertex fix, worth ~0.9 ms) parked until last.
 - **CP cost in heavy scenes is now a measured problem:** boss arena CP busy 45–59 ms, heavy bridge combat 40–44 ms (Run 103bl). Plan a CP line (per-draw CP cost, ClusterTune H-CAP1 A/B) alongside the GPU work; a boss-arena bench route (save `docs/history/save_backups/2026-11-28_thor_playtest_119/`) would make it measurable.
+
+## Shader findings (Run 103bp, T-046 + dumps)
+- Main RT (bridge): 3,234 draws/f, 2.11 M vertices/f; VS `9C5C` + `D729` = 80 % of draws (967 / 525 driver instr, util 100 %); **0 draws use a scratch or labeled VS** (VS-scratch line closed). Top PS `CCE0` / `CBBE` (37 % of draws): ~2,800 driver instr, util 25–37 %, no scratch. `scripts/android/shader_draws.py LOG --from --to` joins counts and stats.
+- Code expansion ~40× (PS `CCE0`: ~70 guest instr → 2,864). Every guest multiply = FMul + 2 FAbs + NMin + FOrdEqual + Select ("0 × anything = 0" emulation); dot products scalarized with the same check. **Hypothesis:** a large share of shader cost; next: driver internal representation of the top 4 shaders, then a labeled probe with a plain multiply (visual risk → user OK).
 
 ## Process rules learned the hard way
 - **Look at the bench bridge screenshot after every behavior change.** `thor_bench.sh` warns when a non-probe bridge shot is < 1.5 MB (correct ≈ 2.4 MB; broken 180–560 KB). Probe arms that drop pixels make small shots on purpose.
