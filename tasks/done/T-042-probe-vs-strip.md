@@ -1,6 +1,6 @@
 # T-042: PROBE, which part of the translated vertex shader costs ~3.3 µs per draw
 
-**Run:** Run 103bh   **Type:** **probe** (breaks visuals; never shipped, reverted). The user asked for it ("Yes, pin it down", 2026-11-28). Build tag `R103bh-probe-vsstrip` (T-040/T-041 probe code + this).
+**Run:** Runs 103bh + 103bi (done; see RUN_LOG)   **Type:** **probe** (breaks visuals; never shipped, reverted). The user asked for it ("Yes, pin it down", 2026-11-28). Build tag `R103bh-probe-vsstrip` (T-040/T-041 probe code + this).
 **Written by:** Claude Code, 2026-11-28
 
 ## Background

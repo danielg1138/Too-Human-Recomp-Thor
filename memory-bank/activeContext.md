@@ -92,3 +92,9 @@ _Delete each item once a RUN_LOG entry or card covers it._
 - Constants rebinds ~2.7 ms, pipelines ~1.9 ms (partly the VS again), vertices ~2 ms, geometry shaders ~0.2 ms, index binds / textures / scissor ~0.
 - 30 fps on the bridge needs frame GPU ≤ ~37 ms (p50 33 ms seen at 36.9).
 - Probe patches: `docs/history/probes/T-037`…`T-041`. The Thor is on `R103bb-t031off`. `thor_bench.sh` sets `log_max_file_size_mb = 64`.
+
+## 2026-11-28 end of session (Runs 103bh–103bi), START HERE next session
+- Translated vertex shader cost (main RT, bridge, 1 triangle/draw, no pixels): **~10 ms total** = vertex fetch ~4.4 ms (**of which the 4-way shared-memory binding switch ~2.9 ms**, loads ~1.5) + float constants ~0.6 + **rest of VS body ~5.2 ms** (unexplained; suspect the translator's main loop + register array, possibly scratch).
+- Why the switch: the Thor reports `maxStorageBufferRange` = 128 MB, so the 512 MB shared memory becomes 4 SSBO bindings and every fetch is an `OpSwitch`.
+- **Proposed next (needs the user's OK): fix card for one shared-memory binding via buffer device address** (visually invariant, ≥ 2.9 ms). And/or a probe on the VS body (register array → individual variables, or loop removal for shaders without jumps).
+- All probes are reverted; the Thor is on `R103bb-t031off`, game stopped, toml original, bench save.

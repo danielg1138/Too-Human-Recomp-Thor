@@ -1,5 +1,5 @@
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index 0d05e4b..f880a57 100644
+index 0d05e4b..3ac8360 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -825,7 +825,7 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
@@ -7,12 +7,12 @@ index 0d05e4b..f880a57 100644
  
  bool CommandProcessor::Initialize() {
 -  REXGPU_INFO("[port-build] build_tag=R103bb-t031off date={} time={} up_telem={}", __DATE__,
-+  REXGPU_INFO("[port-build] build_tag=R103bh-probe-vsstrip date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103bi-probe-vsnoswitch date={} time={} up_telem={}", __DATE__,
                __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
 diff --git a/src/graphics/pipeline/shader/spirv_translator.cpp b/src/graphics/pipeline/shader/spirv_translator.cpp
-index b5aa225..ac55b93 100644
+index b5aa225..fc604fe 100644
 --- a/src/graphics/pipeline/shader/spirv_translator.cpp
 +++ b/src/graphics/pipeline/shader/spirv_translator.cpp
 @@ -21,11 +21,18 @@
@@ -55,12 +55,25 @@ index b5aa225..ac55b93 100644
        id_vector_temp_util_.clear();
        // The first and the only structure member.
        id_vector_temp_util_.push_back(const_int_0_);
-@@ -4060,6 +4081,10 @@ spv::Id SpirvShaderTranslator::LoadUint32FromSharedMemory(spv::Id address_dwords
+@@ -4060,6 +4081,23 @@ spv::Id SpirvShaderTranslator::LoadUint32FromSharedMemory(spv::Id address_dwords
  
    uint32_t binding_count_log2 = GetSharedMemoryStorageBufferCountLog2();
  
 +  if (is_vertex_shader() && (REXCVAR_GET(probe_vs_strip) & 1)) {  // T-042 (probe)
 +    return builder_->createUnaryOp(spv::OpBitcast, type_uint_, address_dwords_int);
++  }
++  if (binding_count_log2 && is_vertex_shader() && (REXCVAR_GET(probe_vs_strip) & 4)) {
++    // T-042 (probe) bit 2: real load from binding 0 only (address masked), no switch.
++    uint32_t bits = (29 - 2) - binding_count_log2;
++    spv::Id a = builder_->createBinOp(spv::OpBitwiseAnd, type_int_, address_dwords_int,
++                                      builder_->makeIntConstant(int((uint32_t(1) << bits) - 1)));
++    id_vector_temp_.clear();
++    id_vector_temp_.push_back(builder_->makeIntConstant(0));
++    id_vector_temp_.push_back(const_int_0_);
++    id_vector_temp_.push_back(a);
++    return builder_->createLoad(
++        builder_->createAccessChain(storage_class, buffers_shared_memory_, id_vector_temp_),
++        spv::NoPrecision);
 +  }
 +
    if (!binding_count_log2) {
