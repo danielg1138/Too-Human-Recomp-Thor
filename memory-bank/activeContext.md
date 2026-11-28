@@ -31,7 +31,7 @@
 
 ## Process rules learned the hard way
 - **Look at the bench bridge screenshot after every behavior change.** `thor_bench.sh` warns when a non-probe bridge shot is < 1.5 MB (correct ≈ 2.4 MB; broken 180–560 KB). Probe arms that drop pixels make small shots on purpose.
-- **No `--cool` for GPU-only runs or in-launch A/Bs** (GPU stays at 680 MHz; PROCESS_V3 §3). For shader-translation probes, keep probe pipelines out of the default cache with a per-variant `vulkan_pipeline_cache_file` name instead of turning the cache off.
+- **No `--cool` for GPU-only runs or in-launch A/Bs** (GPU stays at 680 MHz; PROCESS_V3 §3). **Keep `vulkan_pipeline_cache_file` on (default) in every run.** The driver cache is keyed on the SPIR-V and create flags, so probe and real variants coexist in one file without wrong hits: a changed translator recompiles once (~3 min), and every later launch of either variant is warm (~16 s). Turning it off (Runs 103bg–103bj) only made every launch cold. Put translator changes behind a startup cvar so one build can A/B by launch with both variants warm.
 - Thor `SLOW` sessions: the digest's session check; reboot before benches and playtests. `bash scripts/android/thor_snapshot.sh LABEL` before every run.
 - Read Thor logs only through `scripts/android/thor_log.py` (`pull`, `digest --all --from/--to`, `window`, `grep`, `--by-arm`, `rpseq`).
 
