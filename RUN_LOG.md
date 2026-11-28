@@ -79,6 +79,7 @@ Every run strictly adheres to:
 | **103bc** | **Probe** (`R103bc-probe-ds`, T-037, never shipped; reverted, patch archived): per-draw state ceilings on main-RT guest passes, in-launch A/B `probe_draw_state=0,1,2,3` | `toohuman_097.log`: `0.1b` Bridge Idle, 18/16/16/18 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A **48.1** · B no fragments **36.8** · C B + pipelines once **35.2** · D no main-RT draws **25.7**. Main-RT gpu: 27.65 / 17.43 / 15.65 / 0.20 | `applied=3231/f` (B, C); C `pipe_kept=186/f`, `pipe_skipped=1802/f` (draws that ran on a skipped pipeline); D `draw_skipped` ≈ main-RT draws | **Main-RT draws = 27.5 ms of GPU per frame: fragments ~10.2 ms (37%), pipeline switches ~1.8 ms (H-PS1 partial, not the lever), remaining per-draw (vertices + per-draw fixed + constants) ~15.4 ms (~4.8 µs/draw).** B's p50 is 33.6 at gpu 36.8: ~11 ms of GPU cut reaches 30 fps on the bridge |
 | **103bd** | **Probe** (`R103bd-probe-frag`, T-038, never shipped; reverted, patch archived): fragment pixel-count scaling + vertex work on main-RT guest draws, in-launch A/B `probe_frag=0,1,2,3,4` | `toohuman_098.1.log` + `toohuman_098.log` (rotated at 00:49:17; merged as `toohuman_098.full.log`): `0.1b` Bridge Idle, 12/12/16/17/13 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A **48.2** · B no fragments **36.9** · C ½ pixels **43.1** · D ¼ pixels **39.5** · E no fragments + 1 triangle **34.9**. Main-RT gpu: 27.92 / 17.49 / 23.27 / 20.05 / 15.46 | `applied=3231/f` in B–E; E `trunc=3231.1/f verts_before=2113428` | **H-FR1 supported:** the fragment saving scales with pixels (½ → 45%, ¼ → 75% of the 10.4 ms). **H-VX1 partial:** vertex work 2.0 ms. **Left: ~15.5 ms main-RT GPU with no pixels and no vertices = ~4.8 µs fixed cost per draw** (3,231 draws/f), the biggest lever |
 | **103be** | **Probe** (`R103be-probe-ladder`, T-039, never shipped; reverted, patch archived): state ladder on main-RT guest draws, in-launch A/B `probe_ladder=0,1,2,3,4`; bench now sets `log_max_file_size_mb = 64` (no rotation) | `toohuman_099.log` (5.4 MB, one file): `0.1b` Bridge Idle, 12/14/16/16/13 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A **47.8** · B no px + 1 tri **34.6** · C + constants once **32.1** · D + textures once **32.0** · E + pipelines once **30.2**. Main-RT gpu: 27.69 / 15.74 / 13.01 / 12.99 / 11.06 | `const_skip=3093.5/f`, `tex_skip=1545.1/f`, E `pipe_kept=176.6/f pipe_skip=2253/f` | **Constants rebinds 2.7 ms, texture sets ~0, pipelines 1.9 ms. A bare draw (no pixels, 1 triangle, no state changes) still costs 11.06 ms / 3,231 = 3.4 µs.** Pre-set rule: E ≥ 10 ms → the draw call itself dominates |
+| **103bf** | **Probe** + counters (`R103bf-probe-bare`, T-040, never shipped; patch archived): bare main-RT draws, in-launch A/B `probe_ladder=0,4,5,6,7` | `toohuman_100.log` (one file): `0.1b` Bridge Idle, 12/13/15/16/14 windows, session FAST; 0 `VK_ERROR` | Frame gpu: A 48.1 · B bare 30.5 · C + scissor once 30.4 · D + no GS draws 30.3 · E + non-indexed 30.3. Main-RT gpu: 27.74 / **11.25 / 11.28 / 11.04 / 11.05** | `[port-draw-kind] draws=3075/f gs=106 tess=0 vs_expand=0 indexed=2970 vs_kb_avg=22.6 ps_kb_avg=34.4 vs_ge16kb=2020 \| p1=96 p4=2970 p13=10` | **Probe scissor confound: none. H-BD2 (geometry shaders) rejected:** 106 GS draws/f (96 point lists, 10 quad lists) ≈ 0.2 ms. **H-BD5 (index fetch) rejected:** 0. The ~11 ms of bare draws stays unexplained; left are H-BD1 (translated VS latency; VS SPIR-V avg 22.6 KB) and H-BD3 (driver per-draw cost) |
 
 ## Detailed Run Reports
 
@@ -1992,6 +1993,26 @@ Every run strictly adheres to:
     - (H-BD3) per-draw cost of the driver's Direct mode
   - Next measurements: per-draw counts of geometry-shader and primitive type in main-RT passes (instrumentation), then a trivial-vertex-shader probe.
   - Visually invariant levers measured so far: constants (≤ 2.7) + pipelines (≤ 1.9).
+
+### Run 103bf: Probe, Bare-Draw Cost Isolation + Draw-Kind Counters (`R103bf-probe-bare`, T-040)
+- **Context:** **probe**, user-approved ("go ahead and find it", 2026-11-28); never shipped; patch `docs/history/probes/T-040_probe_bare_draw.patch`. Card `tasks/active/T-040-probe-bare-draw.md`. Run: `thor_bench.sh probebare --tag R103bf-probe-bare --attract 10 --cool --ab "probe_ladder=0,4,5,6,7" --toml "perf_rp_seq_period_s = 2"` (`toohuman_100.log`).
+- **Measurement (bridge ≥ 4,300 d/f, settle dropped):**
+
+| arm | windows | frame gpu | main-RT gpu (n) |
+|---|---|---|---|
+| A off | 12 | 48.1 | 27.74 (12) |
+| B bare (T-039 mode 4) | 13 | 30.5 | 11.25 (13) |
+| C B + scissor once per pass | 15 | 30.4 | 11.28 (14) |
+| D C + skip GS draws | 16 | 30.3 | 11.04 (16) |
+| E C + non-indexed `vkCmdDraw(3)` | 14 | 30.3 | 11.05 (14) |
+
+- **Counters:** `[port-draw-kind] draws=3075/f gs=106 tess=0 vs_expand=0 indexed=2970 vs_kb_avg=22.6 ps_kb_avg=34.4 vs_ge16kb=2020 | p1=96 p4=2970 p13=10` (p1 point list, p4 triangle list, p13 quad list).
+- **Verdict:**
+  - The probe's per-draw scissor toggling isn't part of the cost.
+  - H-BD2 (geometry shaders) is **rejected**: 106 draws/f, ≈ 0.2 ms.
+  - H-BD5 (index fetch / primitive restart) is **rejected**: ≈ 0.
+  - ~11 ms of bare draws (~3.6 µs each over 3,075 draws/f) is still unexplained. The translated vertex shaders are large (avg 22.6 KB SPIR-V; 2,020 of 3,075 draws ≥ 16 KB).
+  - Next: a trivial-vertex-shader probe (H-BD1); if that doesn't remove it, the driver's per-draw cost (H-BD3).
 
 ## Audit 2026-11-02: Re-verification of Runs 067–093
 
