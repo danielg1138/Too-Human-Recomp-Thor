@@ -24,7 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 LOCAL_DIR = os.path.join(ROOT, "port", "out", "thor-logs")
 DEVICE_DIR = "/sdcard/toohuman/user/logs"
 
-KEEP_RE = re.compile(r"\[port-(build|perf[a-z0-9-]*|spike|discovery)\]")
+KEEP_RE = re.compile(r"\[port-(build|perf[a-z0-9-]*|spike|discovery|shm-split[a-z-]*)\]")
 LINE_RE = re.compile(r"^\[\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d\.\d{3})\][^\[]*(?:\[[^\]]*\]\s*)*?(\[port-[a-z0-9-]+\])\s?(.*)$")
 # draws/f band edges for grouping windows into scene segments
 # (menus <100, light 100-999, cutscene 1000-2999, bridge 3000-5999, attract 6000+).
