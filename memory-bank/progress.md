@@ -72,3 +72,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-031 | Vertex upload-ahead in aligned blocks (cvar `shm_vertex_upload_block_kb`, default 0; `[port-shm-ahead]`), tag `R103ar-vtxblock`; Run 103ar: −0.9 ms GPU, H-SS3 partial | SDK (this commit), `run-103ar` |
 | T-032 | GPU gap attribution between timed sub-ranges (`[port-gpu-gap]`, `[port-gpu-gap-ev]`, cvar `perf_gpu_gap_dump_s`), sub-range cap 256; T-031 default on; tag `R103as-gpugap` | SDK (this commit), `run-103as` |
 | T-033 | Resolve → texture attribution (`[port-tex-load]`, `[port-tex-load-ev]`), tags `R103at-texres` / `R103at2-texres`; `thor_bench.sh` cleans up on kill | SDK (this commit), `run-103at` |
+| T-034 | Dump redundancy counter (`[port-dump]`, ~1 redundant/f), **reverted**; its build ran GPU 25–35% slower (Run 103au); tag `R103au2-nodump` after revert | SDK revert commit, `run-103au` |

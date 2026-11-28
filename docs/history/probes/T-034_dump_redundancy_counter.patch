@@ -1,0 +1,164 @@
+diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
+index b4cff30..aa6406f 100644
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -825,7 +825,7 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
+ CommandProcessor::~CommandProcessor() = default;
+ 
+ bool CommandProcessor::Initialize() {
+-  REXGPU_INFO("[port-build] build_tag=R103at2-texres date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103au-dump date={} time={} up_telem={}", __DATE__,
+               __TIME__, PORT_UPLOAD_TELEMETRY);
+   // Initialize the gamma ramps to their default (linear) values - taken from
+   // what games set when starting with the sRGB (return value 1)
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index cfde023..2e2f64f 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -266,6 +266,7 @@ void PortRpSeqBegin(uint32_t key, VkExtent2D ext) {
+     s_ss_open_main = is_main;
+     s_ss_pass_draws = 0;
+     ++s_ss_pass_ord;
++    if (key != 0xFFFFFFFFu) rex::graphics::PortRtPassBegin(key);  // T-034
+   }
+   if (REXCVAR_GET(perf_rp_seq_period_s) <= 0 || s_rp_seq_cur.size() >= kPortRpSeqMax) return;
+   PortRpRec r;
+@@ -1405,6 +1406,7 @@ void PortShmSplitLogWindow(float f_count) {
+         w.hz_run_pages / fc, w.covered / fc, w.main ? double(w.run_pages) / double(w.main) : 0.0);
+   }
+   w = PortShmSplitWin{};
++  PortDumpLogWindow(f_count);  // T-034
+   {  // T-031
+     uint64_t widened, up_pages, req_pages;
+     PortShmAheadTake(widened, up_pages, req_pages);
+@@ -7250,6 +7252,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+     frame_open_ = false;
+     rex::graphics::PortShmSplitFrameEnd();  // T-030
+     rex::graphics::PortResolveFrameAdvance();  // T-033
++    rex::graphics::PortDumpFrameEnd();         // T-034
+     // Submission already closed now, so minus 1.
+     closed_frame_submissions_[(frame_current_++) % kMaxFramesInFlight] = GetCurrentSubmission() - 1;
+ 
+diff --git a/src/graphics/vulkan/port_rp_site.h b/src/graphics/vulkan/port_rp_site.h
+index 57e4e8d..3275c7a 100644
+--- a/src/graphics/vulkan/port_rp_site.h
++++ b/src/graphics/vulkan/port_rp_site.h
+@@ -49,4 +49,9 @@ struct PortRpSiteScope {
+ void PortShmSplitNote(const std::vector<std::pair<uint32_t, uint32_t>>& page_ranges,
+                       uint32_t page_log2);
+ 
++// T-034: dump redundancy. Defined in vulkan/render_target_cache.cpp. CP thread only.
++void PortRtPassBegin(uint32_t key);  // any pass begun on this RT key (26-bit; xfer dest too)
++void PortDumpFrameEnd();
++void PortDumpLogWindow(float f_count);
++
+ }  // namespace rex::graphics
+diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
+index 3486dea..6b5ae6d 100644
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -6436,6 +6436,86 @@ bool VulkanRenderTargetCache::TryResolveCopyDirectly(
+   return false;
+ }
+ 
++}  // namespace rex::graphics::vulkan
++namespace rex::graphics {
++// T-034: per-frame record of dumps, to see whether a dump repeats an earlier one with nothing
++// written to the RT or to the overlapping EDRAM buffer range in between.
++namespace {
++struct PortDumpRec {
++  uint32_t rt_key, base, row_len, rows, pitch;
++  uint64_t ev;
++};
++uint64_t s_dump_ev = 0;
++std::vector<std::pair<uint32_t, uint64_t>> s_rt_pass_ev;  // rt key -> event of last pass begin
++std::vector<PortDumpRec> s_dump_frame;
++struct {
++  uint64_t frames = 0, calls = 0, rects = 0, redundant = 0, rt_untouched = 0;
++} s_dump_win;
++std::chrono::steady_clock::time_point s_dump_next_log{};
++uint64_t PortRtLastPassEv(uint32_t key) {
++  for (const auto& p : s_rt_pass_ev) {
++    if (p.first == key) return p.second;
++  }
++  return 0;
++}
++}  // namespace
++void PortRtPassBegin(uint32_t key) {
++  key &= 0x03FFFFFFu;
++  ++s_dump_ev;
++  for (auto& p : s_rt_pass_ev) {
++    if (p.first == key) {
++      p.second = s_dump_ev;
++      return;
++    }
++  }
++  s_rt_pass_ev.emplace_back(key, s_dump_ev);
++}
++static void PortDumpNote(uint32_t rt_key, uint32_t base, uint32_t row_len, uint32_t rows,
++                         uint32_t pitch, bool& redundant_out, bool& untouched_out) {
++  ++s_dump_ev;
++  redundant_out = untouched_out = false;
++  const uint64_t rt_ev = PortRtLastPassEv(rt_key);
++  const uint32_t end = base + rows * pitch;
++  // Latest earlier dump of the same RT and span.
++  for (size_t i = s_dump_frame.size(); i-- > 0;) {
++    const PortDumpRec& d = s_dump_frame[i];
++    if (d.rt_key == rt_key && d.base == base && d.row_len == row_len && d.rows == rows &&
++        d.pitch == pitch) {
++      if (rt_ev < d.ev) {
++        untouched_out = true;  // no pass on this RT since that dump
++        bool clobbered = false;
++        for (size_t j = i + 1; j < s_dump_frame.size(); ++j) {
++          const PortDumpRec& o = s_dump_frame[j];
++          const uint32_t oe = o.base + o.rows * o.pitch;
++          if (o.base < end && base < oe) {
++            clobbered = true;
++            break;
++          }
++        }
++        redundant_out = !clobbered;
++      }
++      break;
++    }
++  }
++  s_dump_frame.push_back(PortDumpRec{rt_key, base, row_len, rows, pitch, s_dump_ev});
++}
++void PortDumpFrameEnd() {
++  ++s_dump_win.frames;
++  s_dump_frame.clear();
++}
++void PortDumpLogWindow(float f_count) {
++  if (f_count > 0.0f) {
++    REXGPU_INFO(
++        "[port-dump] calls={:.1f}/f rects={:.1f}/f | same RT+span dumped earlier this frame with no "
++        "pass on the RT since={:.1f}/f, of which no overlapping dump in between (redundant)={:.1f}/f",
++        s_dump_win.calls / f_count, s_dump_win.rects / f_count, s_dump_win.rt_untouched / f_count,
++        s_dump_win.redundant / f_count);
++  }
++  s_dump_win = {};
++}
++}  // namespace rex::graphics
++namespace rex::graphics::vulkan {
++
+ bool VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base, uint32_t dump_row_length_used,
+                                                 uint32_t dump_rows, uint32_t dump_pitch) {
+   assert_true(GetPath() == Path::kHostRenderTargets);
+@@ -6445,6 +6525,17 @@ bool VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base, uint32_t dum
+   if (dump_rectangles_.empty()) {
+     return true;
+   }
++  {  // T-034
++    ++rex::graphics::s_dump_win.calls;
++    for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
++      ++rex::graphics::s_dump_win.rects;
++      bool red, untouched;
++      rex::graphics::PortDumpNote(rectangle.render_target->key().key & 0x03FFFFFFu, dump_base,
++                                  dump_row_length_used, dump_rows, dump_pitch, red, untouched);
++      rex::graphics::s_dump_win.redundant += red ? 1 : 0;
++      rex::graphics::s_dump_win.rt_untouched += untouched ? 1 : 0;
++    }
++  }
+ 
+   // Clear previously set temporary indices.
+   for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
