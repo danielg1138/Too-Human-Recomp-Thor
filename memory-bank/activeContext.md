@@ -1,7 +1,7 @@
 # Active Context (update after every run)
 
 **As of:** 2026-11-28. Pruned from ~30 KB to current truth after `docs/AUDIT_2026_11_28.md`; the old run-by-run notes are in `RUN_LOG.md` and in git history of this file.
-**Last completed run:** Run 103bj (T-043 driver shader stats). **Deployed build on the Thor:** `R103bj-psostats` (SDK tag `run-103bj`) = `R103bb-t031off` + T-043 (default off, inert): everything through T-033, T-031 vertex upload-ahead **off** by default, persisted `VkPipelineCache` (T-017), separate present queue (T-006), VFS listing cache (T-010). Device `toohuman.toml` is the original; bench save on the device.
+**Last completed run:** Run 103bk (T-044, −2.0 ms GPU). **Deployed build on the Thor:** `R103bk-shmnu` (SDK tag `run-103bk`) = `R103bb-t031off` + T-043 (default off) + T-044 (`vulkan_shared_memory_nonuniform`, **default off, pending playtest**): everything through T-033, T-031 vertex upload-ahead **off** by default, persisted `VkPipelineCache` (T-017), separate present queue (T-006), VFS listing cache (T-010). Device `toohuman.toml` is the original; bench save on the device.
 
 ## Where we are (bridge idle, 4,305 d/f, Thor `FAST` session)
 - p50 **49.9 ms**, frame GPU **47.9 ms**, CP busy ~27 ms. Still GPU-bound in every 3D scene. Combat GPU 45–56 ms; boss arena GPU ~71 ms at 8,164 d/f (Run 103ba).
@@ -23,7 +23,7 @@
 1. ~~Housekeeping: RUN_LOG correction, this file, `progress.md`, screenshot check in `thor_bench.sh`.~~
 2. ~~Driver shader statistics~~ done (Run 103bj, T-043; `vulkan_pipeline_stats = true` + `vulkan_pipeline_cache_file = false`, summary `scripts/android/pso_stats.py LOG`). **Confirmed:** every VS texture-read count is a multiple of 4 (the binding switch = 4 loads per dword). Median VS ~2,000 driver instructions, PS ~1,830. Scratch rare (10/93 VS, 46/1,167 PS), but **all 7 VS with labels use scratch** (hypothesis: the program-counter loop). No VS uses dynamic register addressing. Stats unweighted (next counter: main-RT draws per VS/PS hash).
 3. Timestamp-cost A/B: `--ab "vulkan_per_pass_timestamps=true,false"` (no `--cool`).
-4. **Next big step.** Shared-memory switch: Vulkan 1.2 non-uniform indexing into the existing 4-entry array. The driver reports `shaderStorageBufferArrayNonUniformIndexingNative = 1` (no loop expected). Check with T-043 stats (VS texture reads ÷ 4) + same-launch-style comparison; buffer device address only if it fails. Needs the user's OK (behavior change, visually invariant).
+4. ~~Shared-memory switch~~ done (Run 103bk, T-044): **−2.0 ms frame GPU** (A 47.4/47.9 vs B 45.5/45.7, noise 0.5), VS texture reads ÷ 4, flow control −92 %, instructions −35 %, screenshots correct. **Next: user playtest with `vulkan_shared_memory_nonuniform = true` (bridge, combat, boss), then default on.** Stores (memexport) still use the switch.
 5. Probe: trivial pixel shader (shader cost vs fill inside the ~10.4 ms).
 6. Translator cleanups, one per run, visually invariant (screenshot must match): individual registers when there is no dynamic addressing, no main loop when there are no labels, A/B the `DontFlatten` hints.
 7. Later: resolve → host texture path (≤ ~3.9 ms), depth `xfer` (~4.9 ms). T-036 (T-031 stale-vertex fix, worth ~0.9 ms) parked until last.

@@ -52,3 +52,8 @@ Constraints: file-static state only; no header changes; no generated code; the t
 cmake --build sdk/rexglue-sdk/out/build/android-arm64 --target rexruntime rexgpu-xenos -j8
 ```
 Success = no `error:` lines; `nm -D` shows the function (step 1); then `.clinerules/20-build-deploy.md`.
+
+## Review (Claude Code, 2026-11-28)
+- Implemented as written, with one choice from the card's fallback: the translator reads the cvar with `rex::cvar::Query<bool>` (cached once) instead of a cross-library free function; the device resets the cvar and logs an error if the feature can't be enabled. Diff: `vulkan_device.cpp` (cvar, feature enable, `[port-shm-nu]`), `spirv_translator.cpp` (capabilities when the array is declared; non-uniform load path), build tag `R103bk-shmnu`. No header changes. Cvar off → the old switch code path (unchanged; off-launch driver stats in Run 103bj match the pre-change build by construction, not re-measured).
+- No offline SPIR-V validation (no `spirv-val` installed); device checks: 0 pipeline failures, 0 `VK_ERROR`, correct screenshots, driver stats as predicted.
+- Run 103bk: −2.0 ms frame GPU, H-NU1 supported. Default stays off until a user playtest.
