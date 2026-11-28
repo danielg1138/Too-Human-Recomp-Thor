@@ -69,3 +69,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-028 | **Probe** P5, constants set bound once per main-RT pass (`R103ao-probe-const`, reverted; patch archived) | `run-103ao` |
 | T-029 | Render-stage traces paired with rp-seq (`pair_rpseq.py`) + one-triangle probe (`R103ap-probe-tri-rs`, reverted; patch archived) | `run-103ap` |
 | T-030 | shm_up split attribution in the main RT (`[port-shm-split]`, `[port-shm-split-ev]`, cvars `perf_shm_split`, `perf_shm_split_dump_s`), tags `R103aq-shmsplit` / `R103aq2-shmsplit` | SDK (this commit), `run-103aq` |
+| T-031 | Vertex upload-ahead in aligned blocks (cvar `shm_vertex_upload_block_kb`, default 0; `[port-shm-ahead]`), tag `R103ar-vtxblock`; Run 103ar: −0.9 ms GPU, H-SS3 partial | SDK (this commit), `run-103ar` |
