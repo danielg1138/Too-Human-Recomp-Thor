@@ -74,6 +74,8 @@ restore_toml() {
 }
 cleanup() { adb shell am force-stop $PKG; restore_save; restore_toml; }
 abort() { log "ABORT: $*"; cleanup; exit 2; }
+# If the bench is killed (session end, Ctrl-C), still stop the game and restore save + toml.
+trap 'log "killed: cleaning up"; cleanup; exit 130' INT TERM HUP
 
 adb get-state >/dev/null 2>&1 || { echo "no device"; exit 1; }
 

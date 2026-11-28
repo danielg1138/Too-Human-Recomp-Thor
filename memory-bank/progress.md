@@ -71,3 +71,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-030 | shm_up split attribution in the main RT (`[port-shm-split]`, `[port-shm-split-ev]`, cvars `perf_shm_split`, `perf_shm_split_dump_s`), tags `R103aq-shmsplit` / `R103aq2-shmsplit` | SDK (this commit), `run-103aq` |
 | T-031 | Vertex upload-ahead in aligned blocks (cvar `shm_vertex_upload_block_kb`, default 0; `[port-shm-ahead]`), tag `R103ar-vtxblock`; Run 103ar: −0.9 ms GPU, H-SS3 partial | SDK (this commit), `run-103ar` |
 | T-032 | GPU gap attribution between timed sub-ranges (`[port-gpu-gap]`, `[port-gpu-gap-ev]`, cvar `perf_gpu_gap_dump_s`), sub-range cap 256; T-031 default on; tag `R103as-gpugap` | SDK (this commit), `run-103as` |
+| T-033 | Resolve → texture attribution (`[port-tex-load]`, `[port-tex-load-ev]`), tags `R103at-texres` / `R103at2-texres`; `thor_bench.sh` cleans up on kill | SDK (this commit), `run-103at` |

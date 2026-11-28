@@ -1502,7 +1502,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..46a1c0e 100644
+index a744375..b4cff30 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -2263,7 +2263,7 @@ index a744375..46a1c0e 100644
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103at-texres date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103at2-texres date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
@@ -3654,7 +3654,7 @@ index d49e9c3..25e37ab 100644
            "PrimitiveProcessor: Failed to request index buffer 0x{:08X}, 0x{:X} "
            "bytes needed, in the shared memory",
 diff --git a/src/graphics/shared_memory.cpp b/src/graphics/shared_memory.cpp
-index ec0df7c..feb6559 100644
+index ec0df7c..cf19d57 100644
 --- a/src/graphics/shared_memory.cpp
 +++ b/src/graphics/shared_memory.cpp
 @@ -10,7 +10,10 @@
@@ -3668,7 +3668,7 @@ index ec0df7c..feb6559 100644
  #include <utility>
  
  #include <rex/assert.h>
-@@ -19,9 +22,288 @@
+@@ -19,9 +22,325 @@
  #include <rex/graphics/shared_memory.h>
  #include <rex/math.h>
  #include <rex/memory.h>
@@ -3737,12 +3737,16 @@ index ec0df7c..feb6559 100644
 +// T-033: resolve destination stamps (frame number per 4 KB unit; 0 = never). CP thread only.
 +static uint32_t s_res_frame[SharedMemory::kBufferSize >> 12];
 +static uint32_t s_res_cur_frame = 2;
++static uint32_t s_res_seq[SharedMemory::kBufferSize >> 12];  // T-033 v2: resolve sequence per unit
++static uint32_t s_res_seq_cur = 0;
++static std::vector<std::pair<uint32_t, uint32_t>> s_tl_key_seq;  // key hash -> max seq at last load
 +void PortResolveStamp(uint32_t byte_start, uint32_t byte_len) {
 +  if (!byte_len || byte_start >= SharedMemory::kBufferSize) return;
 +  const uint32_t u0 = byte_start >> 12;
 +  const uint32_t u1 = std::min<uint32_t>(uint32_t((uint64_t(byte_start) + byte_len - 1) >> 12) + 1,
 +                                         SharedMemory::kBufferSize >> 12);
 +  std::fill(s_res_frame + u0, s_res_frame + u1, s_res_cur_frame);
++  std::fill(s_res_seq + u0, s_res_seq + u1, ++s_res_seq_cur);
 +}
 +void PortResolveAge(uint32_t byte_start, uint32_t byte_len, uint32_t& this_frame,
 +                    uint32_t& prev_frame, uint32_t& older) {
@@ -3762,13 +3766,15 @@ index ec0df7c..feb6559 100644
 +// T-033: texture loads per window and one frame's list.
 +struct PortTexLoadEv {
 +  uint32_t base_page, w, h, fmt, tiled, bytes, res_this, res_prev, res_old, units, key_hash;
++  uint32_t reload = 0, spurious = 0;  // loaded before this frame / no resolve since that load
 +  bool base, mips;
 +};
 +static std::vector<PortTexLoadEv> s_tl_frame;
 +static std::vector<uint32_t> s_tl_prev_keys;  // sorted key hashes loaded in the previous frame
 +struct PortTexLoadWin {
 +  uint64_t frames = 0, loads = 0, bytes = 0, from_res_this = 0, bytes_res_this = 0,
-+           from_res_prev = 0, from_res_old = 0, from_cpu = 0, same_key_prev = 0;
++           from_res_prev = 0, from_res_old = 0, from_cpu = 0, same_key_prev = 0, reload_in_frame = 0,
++           spurious = 0, spurious_bytes = 0;
 +};
 +static PortTexLoadWin s_tl_win;
 +static std::chrono::steady_clock::time_point s_tl_next_dump{};
@@ -3787,6 +3793,34 @@ index ec0df7c..feb6559 100644
 +  e.units = (bytes + 4095) >> 12;
 +  PortResolveAge(base_page << 12, bytes, e.res_this, e.res_prev, e.res_old);
 +  PortTexLoadWin& w = s_tl_win;
++  {  // T-033 v2: was it reloaded with no resolve into its range since the previous load?
++    uint32_t mx = 0;
++    const uint32_t u0 = base_page;
++    const uint32_t u1 = std::min<uint32_t>(u0 + e.units, SharedMemory::kBufferSize >> 12);
++    for (uint32_t u = u0; u < u1; ++u) mx = std::max(mx, s_res_seq[u]);
++    bool found = false;
++    for (auto& ks : s_tl_key_seq) {
++      if (ks.first == key_hash) {
++        found = true;
++        if (ks.second == mx) {
++          e.spurious = 1;
++          ++w.spurious;
++          w.spurious_bytes += bytes;
++        }
++        ks.second = mx;
++        break;
++      }
++    }
++    if (!found) s_tl_key_seq.emplace_back(key_hash, mx);
++    for (const auto& prev : s_tl_frame) {
++      if (prev.key_hash == key_hash) {
++        e.reload = 1;
++        ++w.reload_in_frame;
++        break;
++      }
++    }
++    if (s_tl_key_seq.size() > 4096) s_tl_key_seq.clear();
++  }
 +  ++w.loads;
 +  w.bytes += bytes;
 +  if (e.res_this) {
@@ -3812,9 +3846,10 @@ index ec0df7c..feb6559 100644
 +      const PortTexLoadEv& e = s_tl_frame[i];
 +      REXGPU_INFO(
 +          "[port-tex-load-ev] frame={} k={} addr=0x{:08X} {}x{} fmt={} tiled={} kb={} base={} "
-+          "mips={} units={} res_this={} res_prev={} res_old={} key={:08x}",
++          "mips={} units={} res_this={} res_prev={} res_old={} key={:08x} reload={} no_res_since={}",
 +          s_res_cur_frame, i, e.base_page << 12, e.w, e.h, e.fmt, e.tiled, e.bytes >> 10,
-+          e.base ? 1 : 0, e.mips ? 1 : 0, e.units, e.res_this, e.res_prev, e.res_old, e.key_hash);
++          e.base ? 1 : 0, e.mips ? 1 : 0, e.units, e.res_this, e.res_prev, e.res_old, e.key_hash,
++          e.reload, e.spurious);
 +    }
 +  }
 +  s_tl_prev_keys.clear();
@@ -3830,9 +3865,11 @@ index ec0df7c..feb6559 100644
 +    REXGPU_INFO(
 +        "[port-tex-load] loads={:.1f}/f kb/f={:.0f} | src resolve_this_frame={:.1f}/f "
 +        "({:.0f} kb/f) resolve_prev_frame={:.1f}/f resolve_older={:.1f}/f cpu={:.1f}/f | "
-+        "same_key_as_prev_frame={:.1f}/f",
++        "same_key_as_prev_frame={:.1f}/f | reload_in_frame={:.1f}/f no_resolve_since_last_load="
++        "{:.1f}/f ({:.0f} kb/f)",
 +        w.loads / f, w.bytes / 1024.0 / f, w.from_res_this / f, w.bytes_res_this / 1024.0 / f,
-+        w.from_res_prev / f, w.from_res_old / f, w.from_cpu / f, w.same_key_prev / f);
++        w.from_res_prev / f, w.from_res_old / f, w.from_cpu / f, w.same_key_prev / f,
++        w.reload_in_frame / f, w.spurious / f, w.spurious_bytes / 1024.0 / f);
 +  }
 +  w = PortTexLoadWin{};
 +}
@@ -3957,7 +3994,7 @@ index ec0df7c..feb6559 100644
  SharedMemory::SharedMemory(memory::Memory& memory) : memory_(memory) {
    page_size_log2_ = rex::log2_ceil(uint32_t(rex::memory::page_size()));
  }
-@@ -291,8 +573,15 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
+@@ -291,8 +610,15 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
    uint32_t valid_block_first = valid_page_first >> 6;
    uint32_t valid_block_last = valid_page_last >> 6;
  
@@ -3974,7 +4011,7 @@ index ec0df7c..feb6559 100644
  
      for (uint32_t i = valid_block_first; i <= valid_block_last; ++i) {
        uint64_t valid_bits = UINT64_MAX;
-@@ -309,9 +598,14 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
+@@ -309,9 +635,14 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
    }
  
    if (memory_invalidation_callback_handle_) {
@@ -3989,7 +4026,7 @@ index ec0df7c..feb6559 100644
    }
  }
  
-@@ -342,6 +636,28 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -342,6 +673,28 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
      return true;
    }
  
@@ -4018,7 +4055,7 @@ index ec0df7c..feb6559 100644
    // Some texture or buffer is empty, for example - safe to draw in this case.
    std::vector<std::pair<uint32_t, uint32_t>> merged_ranges;
    merged_ranges.reserve(count);
-@@ -354,6 +670,15 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -354,6 +707,15 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
      if (start > kBufferSize || (kBufferSize - start) < length) {
        return false;
      }
@@ -4034,7 +4071,7 @@ index ec0df7c..feb6559 100644
      merged_ranges.emplace_back(start, length);
    }
    if (merged_ranges.empty()) {
-@@ -404,7 +729,13 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -404,7 +766,13 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
      upload_ranges_.emplace_back(page_start, page_count);
    };
    {
@@ -4049,7 +4086,7 @@ index ec0df7c..feb6559 100644
      for (const std::pair<uint32_t, uint32_t>& range : merged_ranges) {
        uint32_t page_first = range.first >> page_size_log2_;
        uint32_t page_last = (range.first + range.second - 1) >> page_size_log2_;
-@@ -453,6 +784,19 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -453,6 +821,19 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
          append_upload_range(range_start, page_last + 1 - range_start);
        }
      }
@@ -4069,7 +4106,7 @@ index ec0df7c..feb6559 100644
    }
  
    COUNT_profile_set("gpu/shared_memory/request_ranges_count", uint32_t(count));
-@@ -461,11 +805,16 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -461,11 +842,16 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
    COUNT_profile_set("gpu/shared_memory/request_ranges_upload_count",
                      uint32_t(upload_ranges_.size()));
  
