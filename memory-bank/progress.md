@@ -87,3 +87,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-044 | Shared-memory loads via non-uniform descriptor indexing (cvar `vulkan_shared_memory_nonuniform`, default off), tag `R103bk-shmnu`; Run 103bk: −2.0 ms GPU (2 pairs), VS texture reads ÷ 4 | SDK (this commit), `run-103bk` |
 | Run 103bl | User playtest T-044 on: "Looked fine"; boss GPU 63.3 (vs 70.6), boss CP busy 45–59 ms | `run-103bl` |
 | — | T-044 default on, tag `R103bm-shmnu-on` (Run 103bm, gpu 45.5) | SDK (this commit), `run-103bm` |
+| Run 103bn | Timestamp-cost A/B: ≤ ~0.2 ms, timestamps stay on | `run-103bn` |
