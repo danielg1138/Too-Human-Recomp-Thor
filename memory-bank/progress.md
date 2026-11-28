@@ -63,3 +63,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-019 | Ordered render-pass sequence dump (`[port-rp-seq]`, `[port-rp-seq-pass]`, cvar `perf_rp_seq_period_s`), tag `R103af-rpseq` | SDK `a7a486b`, `run-103af` |
 | T-023 | In-launch A/B switch (`ab_cvar` / `ab_values` / `ab_period_windows`, `[port-perf-ab]`, `ab=` in `[port-rp-seq]`), `thor_log.py --by-arm` / `rpseq`, `thor_bench.sh --ab`, tag `R103aj-ab` | SDK `10fdd7c`, `run-103aj` |
 | T-024 | **Probe** P3 v2 on every main-RT guest pass, in-launch A/B/C (`R103ak-probe-geo2`, reverted; patch archived) | `run-103ak` |
+| T-025 | **Probe** P4, first triangle per main-RT draw, in-launch A/B/C (`R103al-probe-tri`, reverted; patch archived) | `run-103al` |
