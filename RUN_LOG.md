@@ -74,6 +74,7 @@ Every run strictly adheres to:
 | **103ax** | After a Thor reboot: bench, `R103au2-nodump`, T-031 on (default) | `toohuman_093.log`: `0.1b` Bridge Idle, 20 windows, session FAST (menu 120.5, attract 150.6, idle cp_idle 10.0) | p50 **49.9** / gpu **47.0** / busy 26.7 at 4,305 d/f | Start temps cpu 42.2 °C / gpu 35.7 °C (`--cool`) | **Bridge renders correctly** with T-031 on. The bench route doesn't reproduce Run 103aw. Next: the user's manual launcher flow, T-031 on |
 | **103ay** | User playtest, manual launcher start (fresh boot), `R103au2-nodump`, T-031 on | `toohuman_094.log`: bridge, session FAST (menu 124.5, idle cp_idle 10.0) | p50 49.8 / gpu 46.7–47.0 at 4,305 d/f | Screenshot `shots/playtest_094_line.png` | **Visual fault:** Baldur's back-mounted sword is missing and a thin dark line runs diagonally from his shoulder past his feet (stretched mesh). Device state is normal, so H2 doesn't explain it |
 | **103az** | Same manual flow, `R103au2-nodump`, **T-031 off** (`shm_vertex_upload_block_kb = 0` in the device toml) | `toohuman_095.log`: bridge, session FAST (menu 122.5, attract 139.1, idle cp_idle 5.0); `[port-shm-ahead] block_kb=0 widened=0/f` | p50 49.9 / gpu **48.0** at 4,305 d/f | Screenshot `shots/playtest_095_t031off.png` | **Sword renders correctly, no line.** With 103ay: **strong evidence that T-031 causes the fault** (1 sample per arm, same flow, same build, same boot). T-031 costs ~1 ms of GPU to turn off, as measured in Run 103ar |
+| **103ba** | User playtest incl. combat + boss arena, `R103au2-nodump`, **T-031 off** (device toml) | `toohuman_095.1.log` + `toohuman_095.log` (rotated at 00:06), 23:58–00:11, session FAST | Bridge/combat 00:00–00:06: p50 **50.0**, gpu 45–56, 4,200–4,600 d/f. Green area 00:07–00:08: p50 **33.3**, gpu 33.0, 2,242 d/f. Boss arena 00:09–00:11: p50 **66.8** (p90 84), gpu **70.7**, **8,164 d/f** | 25 new pipelines in all (11 at 00:07, 14 at 00:09); 7 of them in spike frames at 00:09, 6 frames ≥100 ms in that minute, none after | **No visual faults reported with T-031 off.** Boss-arena "hitchiness": a burst of pipeline compiles on entry (00:09), then a steady GPU-bound 15 fps (67/83 ms alternation). GPU time grows with draws (~8.7 µs per draw). New heavy-scene save: play time 01:14:05 |
 
 ## Detailed Run Reports
 
@@ -1891,6 +1892,23 @@ Every run strictly adheres to:
   - 103az (`toohuman_095`, T-031 off): `[port-shm-ahead] block_kb=0 widened=0/f req_pages=0.0/f`; session FAST (`menu 122.5`); bridge `p50=49.8ms gpu=48.0ms (4305/f)`. Screenshot: the sword renders correctly.
 - **Result:** the fault appears with T-031 on and disappears with it off, in the same flow, build and boot. The Run 103aw broken bridge (T-031 on, SLOW device state) is probably the same bug, made worse.
 - **Verdict:** **H1 strongly supported** (A/B, 1 sample per arm; not yet repeated). The H2 device state isn't needed to explain the fault. Action: T-031 off by default (cvar default 64 → 0) pending a fix. Mechanism unknown. Candidate to measure: widened pages are marked valid without CPU write-watch protection, so later guest writes to a widened page don't invalidate it.
+
+### Run 103ba: Combat + Boss Arena Playtest, T-031 Off (`R103au2-nodump`)
+- **Context:** continuation of the Run 103az launch (device toml `shm_vertex_upload_block_kb = 0`). User timestamps (Thor clock): 00:02 moving into combat, then new encounters, a console teleport to a green/grassy area, a boss encounter at the end, paused 00:10. The log rotated at 00:06 (`toohuman_095.1.log` holds 23:58–00:06). Afterwards: game force-stopped, original toml restored (cmp ok), bench save restored (md5 ok). The user's save (play time 01:14:05, previously 01:04:29) is copied to `docs/history/save_backups/2026-11-28_thor_playtest_095/` (gitignored).
+- **User observations:** no visual faults noticed. Hitchier at the boss encounter. The green area ran much smoother, close to 30 fps.
+- **Measurement (per-minute medians from `[port-perf]`, `[port-spike]`, "Creating graphics pipeline"):**
+
+| min | p50 | p90 max | gpu | d/f | frames ≥100 ms | new pipelines |
+|---|---|---|---|---|---|---|
+| 00:00–00:01 bridge | 49.9–50.1 | 66.6 | 48.0–49.4 | 4,305 | 1 | 0 |
+| 00:02–00:06 combat | 49.9–50.6 | 83.3 | 45.0–55.7 | 3,656–4,624 | 11 | 2 |
+| 00:07–00:08 green area | 33.3–33.7 | 50.9 | 33.0–39.6 | 2,242–3,419 | 1 | 11 (00:07) |
+| 00:09 boss arena entry | 66.7 | 83.7 | 66.2 | 8,097 | 6 | 14 |
+| 00:10–00:11 boss arena | 66.8 | 84.0 | 70.7 | 8,164 | 0 | 0 |
+
+- **Result:** frame times sit on 60 Hz vsync steps (33 / 50 / 67 / 83 ms). The green area hits 30 fps because GPU time (33 ms) fits under 2 vsyncs. In the boss arena, draws double (8,164 d/f) and GPU time is 70.7 ms, which gives a steady ~15 fps with 67/83 ms alternation. Pipeline compiles only cause the 00:09 spikes.
+- **Hypothesis (not proven):** the "hitchiness" the user felt in the boss arena is mostly the GPU-bound 15 fps with uneven pacing, and only briefly shader compiles. Measurement to confirm: replay the boss arena from the new save (no new pipelines after the first visit) and check whether it still feels hitchy at a steady 67/83 ms.
+- **Verdict:** T-031 off: no visual faults in combat (user). Boss arena (8,164 d/f, GPU ~71 ms) is the new worst-case scene, a candidate benchmark scene using the 01:14:05 save.
 
 ## Audit 2026-11-02: Re-verification of Runs 067–093
 
