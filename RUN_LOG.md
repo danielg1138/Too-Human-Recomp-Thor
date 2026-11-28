@@ -70,6 +70,7 @@ Every run strictly adheres to:
 | **103av** | **Probe** (`R103av-probe-mem`, T-035, never shipped; reverted, patch archived): background thread memcpys 32 MB buffers in a loop (cvar `probe_mem_stream_mb`), in-launch A/B `0,32` | `toohuman_090.log`: `0.1b` Bridge Idle, 24 / 24 windows (`toohuman_089` aborted: the probe raised menu `proc_cpu` to 226%, so the session check said SLOW; rerun with `--no-session-abort`) | A 49.9 / gpu **46.4** / busy 26.3 · B 50.5 (p90 66.9) / gpu **54.5** / busy 49.4 | Arm B streams ~13 GB/s of memcpy (`[port-probe-mem] mb=32 gb_copied_since_last=26.6` per 2 s window) | **H-SD2 ("more CPU memory traffic raises the bus vote and speeds the GPU") rejected:** CPU memory traffic slows the GPU (+8.1 ms at ~27 GB/s of DRAM read+write). The GPU frame is DRAM-bandwidth sensitive. The Run 103au slow build stays unexplained |
 
 ---
+| **103aw** | Playtest + relaunch (`R103au2-nodump`, T-031 on; relaunch with `shm_vertex_upload_block_kb = 0`) | `toohuman_091.log`: user playtest, manual launcher start, bridge. `toohuman_092.log`: bench relaunch, **aborted** at the session check | 091 bridge: p50 66.7 / gpu **~68** at 4,252 d/f (bench bridge is 4,305 d/f, gpu 46.9) | 091 session check: menu `proc_cpu` 157.4 → SLOW. 092: menu 147.7 → SLOW (start temps cpu 59.9 °C / gpu 59.7 °C, uptime 6.5 h) | **User saw broken bridge geometry** (large dark smeared polygons, character barely visible; HUD fine). Same build rendered correctly in bench `toohuman_088` (FAST session). Open: T-031 vs device state. Next: reboot the Thor, then re-test |
 
 ## Detailed Run Reports
 
@@ -1864,6 +1865,14 @@ Every run strictly adheres to:
   2. **Consequence (hypothesis):** cutting memory traffic is a lever on its own: the post-processing chain moves ≥ ~150 MB per frame through DRAM (47.6 MB/f of resolve writes, read back by the loads, written to scratch, copied to images; Run 103at), and CPU-side copies compete too.
   3. The Run 103au slow build stays unexplained (its CPU use was lower, not higher).
 ---
+
+### Run 103aw: Broken Bridge Rendering in Playtest (`R103au2-nodump`)
+- **Context:** first user playtest after the autonomous stretch, T-031 on (default `shm_vertex_upload_block_kb = 64`). The user started the game from the Thor launcher (not the bench) and loaded the bridge from the bench save; the game autosaved on load (copy: `docs/history/save_backups/2026-11-27_thor_playtest_091/`).
+- **Observation (user + 2 screenshots):** bridge geometry broken: large dark, flat, smeared polygons fill the view, red streaks, Baldur barely visible; the HUD renders correctly.
+- **Measurement (`toohuman_091`):** `[port-build] build_tag=R103au2-nodump`; `[port-shm-ahead] block_kb=64`; bridge windows `p50=66.7ms gpu=67.7ms ... draws=127590(4253/f)`, against 4,305 d/f / gpu 46.9 in bench `toohuman_088` (same build, correct screenshot). The log has the same warnings and discovery errors as good runs. Session check: menu `proc_cpu` 157.4 → SLOW (088: 122.5 FAST).
+- **Relaunch with T-031 off (`toohuman_092`):** `thor_bench.sh run103aw-t031off --tag R103au2-nodump --attract 10 --idle 40 --toml "shm_vertex_upload_block_kb = 0"` **aborted** at the session check (menu `proc_cpu` 147.7 → SLOW; start temps cpu-1-9 59.9 °C, gpuss-0 59.7 °C; uptime 6 h 31 min). No bridge reached; save and toml restored (md5 / cmp ok).
+- **Hypotheses (none confirmed):** H1, T-031 widened vertex uploads give the GPU wrong vertex data in this flow. H2, a device-state problem (the SLOW session state, last seen around `toohuman_083`) breaks rendering as well as slowing it. Both 091 and 092 started in the SLOW state; the good 088 did not.
+- **Verdict:** open. Next: reboot the Thor, then (a) bench with T-031 on, matching 088, and (b) the same manual flow the user used, then T-031 off if (b) is still broken.
 
 ## Audit 2026-11-02: Re-verification of Runs 067–093
 
