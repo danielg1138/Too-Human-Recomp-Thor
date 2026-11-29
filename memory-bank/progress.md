@@ -92,3 +92,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-046 | Main-RT draws per VS/PS hash (`[port-shader-draws]`, cvar `perf_shader_draws_period_s`), `shader_draws.py`, tag `R103bp-shaderdraws`; Run 103bp: no scratch VS drawn on the bridge; ~40× code expansion | SDK (this commit), `run-103bp` |
 | T-047 | Driver IR dump (cvar `vulkan_pipeline_ir_dump`), tag `R103bq-psoir`; Run 103bq: driver returns no IR; SPIR-V: tfetch ~36 %, mul checks ~15 % of top PS | SDK (this commit), `run-103bq` |
 | T-048 | **Probe** tfetch without sign handling (reverted, patch archived), tag `R103br-probe-tfetch`; Run 103br: −4.5 ms GPU, p50 34 ms | `run-103br` |
+| T-049 | Texture sign counter (`[port-tex-signs*]`) + option C cvar `vulkan_spirv_tfetch_allow_flatten` (no effect), tag `R103bs-tsigns`; Run 103bs: unsigned + gamma only, 1 combo per PS | SDK (this commit), `run-103bs` |
