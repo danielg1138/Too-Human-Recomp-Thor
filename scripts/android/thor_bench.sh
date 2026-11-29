@@ -134,15 +134,15 @@ START_TEMPS=$(temps)
 
 # Pre-launch core check (2026-11-28): every SLOW session so far started with Qualcomm core_ctl
 # pausing the prime core and one mid core (cpu3 cluster active=3, cpu7 active=0; 4 of 4, none of
-# 57 FAST runs). If cores are paused, try a 6 s all-core load burst to make core_ctl unpause them;
-# if that doesn't help, abort before the launch instead of failing the session check 3 min later.
+# 57 FAST runs). If cores are paused,
+# abort before the launch instead of failing the session check 3 min later.
 cores() { adb shell 'echo "$(cat /sys/devices/system/cpu/cpu3/core_ctl/active_cpus)/$(cat /sys/devices/system/cpu/cpu7/core_ctl/active_cpus)"' | tr -d '\r'; }
 CORES_PRE=$(cores); CORES_FIX=none
+# A load burst doesn't help (2026-11-28): unpinned spinners stay off the paused cores, and pinned
+# ones (taskset f8) unpause them only while they run; core_ctl re-parks them right after.
 if [ "$CORE_CHECK" = 1 ] && [ "$CORES_PRE" != "4/1" ]; then
-  log "core_ctl: cores paused (mid/prime active = $CORES_PRE, want 4/1); 6 s all-core load burst"
-  adb shell '(for i in 1 2 3 4 5 6 7 8; do timeout 6 sh -c "while :; do :; done" & done; wait)'
-  sleep 2; CORES_FIX=$(cores); log "core_ctl after burst: $CORES_FIX"
-  [ "$CORES_FIX" = "4/1" ] || abort "cores still paused ($CORES_FIX): snapshot, reboot the Thor, rerun (or pass --no-core-check)"
+  BOOST=$(adb shell "grep -c 'Boost: 1' /sys/devices/system/cpu/cpu7/core_ctl/global_state" | tr -d '\r')
+  abort "core_ctl has paused cores (mid/prime active = $CORES_PRE, want 4/1; boost-on CPUs=$BOOST): reboot the Thor, rerun (or pass --no-core-check)"
 fi
 
 latest_log() { adb shell "ls $DEV_USER/logs/" | tr -d '\r' | grep -E '^toohuman_[0-9]+\.log$' | sort | tail -1; }

@@ -23,6 +23,8 @@ echo "== cpus online: $(cat /sys/devices/system/cpu/online)"
 echo "== cpusets"; for c in top-app foreground background system-background restricted; do echo "$c=$(cat /dev/cpuset/$c/cpus 2>/dev/null)"; done
 echo "== core_ctl (cpu: enable min max active)"
 for c in 0 3 7; do d=/sys/devices/system/cpu/cpu$c/core_ctl; echo "cpu$c: $(cat $d/enable 2>/dev/null) min=$(cat $d/min_cpus 2>/dev/null) max=$(cat $d/max_cpus 2>/dev/null) active=$(cat $d/active_cpus 2>/dev/null)"; done
+# 2026-11-28: paused CPUs and the core_ctl boost flag (boost-as-cause hypothesis rejected the same day).
+echo "core_ctl paused=$(grep -c "Paused: 1" /sys/devices/system/cpu/cpu7/core_ctl/global_state 2>/dev/null) boost_on=$(grep -c "Boost: 1" /sys/devices/system/cpu/cpu7/core_ctl/global_state 2>/dev/null)"
 echo "== walt tunables"; for f in /proc/sys/walt/*; do [ -f "$f" ] && echo "$(basename $f)=$(cat $f 2>/dev/null | tr "\t\n" "  " | head -c 100)"; done
 echo "== gpu"; echo "gpuclk=$(cat /sys/class/kgsl/kgsl-3d0/gpuclk) busy=$(cat /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage) max=$(cat /sys/class/kgsl/kgsl-3d0/max_gpuclk) pwrlevel=$(cat /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel)"
 echo "== thermal"
