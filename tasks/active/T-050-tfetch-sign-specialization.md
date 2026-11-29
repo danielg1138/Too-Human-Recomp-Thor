@@ -1,7 +1,7 @@
 # T-050: Pixel-shader variants with the texture sign modes fixed at compile time (option A)
 
 **Run:** Run 103bt (+ step 0 counter)   **Type:** performance (visually invariant), startup cvar, default **off** until measured
-**Written by:** Claude Code, 2026-11-28. **Needs the user's OK before implementation** (behavior change, and one design decision below).
+**Written by:** Claude Code, 2026-11-28; storage section re-evaluated the same day after the user's header-exception message (relayed by a side session). **Needs the user's OK in this session before implementation** (behavior change, header exception, kVersion choice).
 
 ## Goal
 Today every texture fetch decides at runtime, per pixel, how to decode each component (unsigned / signed / biased / gamma), and keeps a second, signed-view sample. The probe T-048 (Run 103br) showed that this costs ~4.5 ms of bridge GPU (45.65 → 41.15 ms, p50 50 → 34 ms). The sign modes come from the fetch constants and are fixed for a whole draw. This card makes the pipeline pick a pixel-shader variant compiled for the draw's actual sign modes, so the shader does exactly the needed decoding in straight-line code, with one sample.
@@ -24,18 +24,21 @@ Today every texture fetch decides at runtime, per pixel, how to decode each comp
 - Any texture whose byte isn't one of the three, or an 8th+ fetch constant, stays class 0. So any combination renders correctly, and the variant count is bounded (at most 4⁷ per shader; in practice ~1 per PS on the bridge).
 - No persistence problem: the classes are a fixed table in the code, so a stored pipeline from an earlier launch decodes to the same signs.
 
-**Decision for the user: how to store the 14 bits.**
-- (a) Write them into `Modification::value` with shifts in the `.cpp` files, leaving the header untouched (rule-compliant). Add a startup self-check that the declared fields never reach bit 50, logging an error and disabling the feature if they do.
-- (b) Declare a named bitfield in `include/rex/graphics/pipeline/shader/spirv_translator.h`. Cleaner, but it edits an SDK header struct, which `.clinerules/00-project-core.md` forbids. The size doesn't change, and `port/` doesn't include this header (checked), but it's still an exception the user would have to grant.
-- **Recommendation: (a).**
+**Storage of the 14 bits: re-evaluated 2026-11-28 after the user allowed a narrow header exception** (relayed from a side session; to be confirmed by the user in this session before implementation):
+- **(b) named bitfield in the header (now recommended):** `include/rex/graphics/pipeline/shader/spirv_translator.h`, `Modification::PixelShaderModification`, word 1: add `uint32_t texture_sign_classes : 14;` after `depth_stencil_mode : 3` (bits 49–62 of the union; bit 63 unused). Exception conditions:
+  1. **Nothing in the game build includes the header (checked 2026-11-28):** 0 hits for `spirv_translator` in `port/generated/default/` and `port/src/`; `toohuman_pch.h` includes no `rex/graphics` header; Ninja's recorded dependencies of the Android (241 objects) and Mac (242) game builds never name `spirv_translator.h`. Caveat: deps are recorded only for objects built so far. If a later check finds an include, fall back to (a).
+  2. Only unused bits; the union stays 8 bytes (`static_assert_size(*this, sizeof(value))` must still pass); no existing field moves (add a `static_assert` / startup check that `depth_stencil_mode` keeps its bit position).
+  3. **`Modification::kVersion`: proposed NOT to bump.** The header comment asks for a bump only for changes "not compatible with the previous layout". This one is compatible: stored values have the new field = 0 = class 0 = today's general code, so every stored pipeline stays correct. A bump would discard the pipeline storage (the list of ~1,860 pipelines precreated at startup), so the next launch would compile pipelines on first use during gameplay (hitches) until the list is rebuilt. **User decision:** keep the version (recommended) or bump it anyway.
+  4. Record the exception in this card, in RUN_LOG, and as a line in `.clinerules/00-project-core.md` (naming this header, the field and why). Editing the rules file waits for the user's confirmation in this session.
+- (a) raw shifts on `Modification::value` from `.cpp` files, no header change: still possible, and the fallback if condition 1 or 2 fails. It needs a self-check that the declared fields never reach bit 50.
 
 **Where.**
 1. `src/graphics/vulkan/command_processor.cpp`, right after `GetCurrentPixelShaderModification` (around line 5448), when the cvar is on:
    - for each of the PS's unique fetch constants, get the swizzled signs with the static `TextureCache::BindingInfoFromFetchConstant(regs.GetTextureFetch(fc), key, &signs)`;
-   - map each to its class and OR the classes into `pixel_shader_modification.value` bits 50–63.
+   - map each to its class and set `pixel_shader_modification.pixel.texture_sign_classes` (design (b); raw bits 50–63 of `value` with design (a)).
    This must come before `GetOrCreateTranslation`, so the variant is part of the translation and the pipeline key.
 2. `src/graphics/pipeline/shader/spirv_translator_fetch.cpp`, `ProcessTextureFetchInstruction` (pixel shaders only, only with `features_.image_view_format_swizzle`):
-   - Look up this fetch's class from the modification bits (rank of its fetch constant among the shader's sorted unique fetch constants).
+   - Look up this fetch's class from `texture_sign_classes` (rank of its fetch constant among the shader's sorted unique fetch constants).
    - If class ≠ 0: the signs are compile-time constants. Sample the unsigned view only (no `if`, no signed sample; only valid when the byte has no signed component). Per result component, unsigned → as sampled, gamma → `PWLGammaToLinear` inline. No `OpSwitch`, no phi. `is_all_signed` / `is_any_signed` become constant false, so `QueryTextureLod` uses the unsigned view.
    - Class 0: unchanged code.
 3. Vertex shaders: unchanged (they also fetch textures; separate card if it matters).
@@ -53,7 +56,7 @@ Today every texture fetch decides at runtime, per pixel, how to decode each comp
 - **The 2-bit table may not fit other scenes' patterns** → those textures use class 0 (correct, just not faster).
 
 ## Do not touch
-- `port/generated/**`, `include/rex/**` (with design (a)), vertex fetch, the multiply emulation, `VulkanSharedMemory`, texture-cache binding logic.
+- `port/generated/**`, `include/rex/**` except the one bitfield of design (b), vertex fetch, the multiply emulation, `VulkanSharedMemory`, texture-cache binding logic.
 
 ## Build / verify
 ```bash
