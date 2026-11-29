@@ -63,3 +63,8 @@ Today every texture fetch decides at runtime, per pixel, how to decode each comp
 cmake --build sdk/rexglue-sdk/out/build/android-arm64 --target rexruntime rexgpu-xenos -j8
 ```
 Success = no `error:` lines; then `.clinerules/20-build-deploy.md`.
+
+## Review (Claude Code, 2026-11-28)
+- Implemented with design (b): header field `texture_sign_classes : 14` (bits 49–62; startup check `layout_ok=1 field_ok=1`), kVersion kept; classes computed in `IssueDraw` from `texture_util::SwizzleSigns`; translator: thread_local `t_tfetch_spec` per fetch; cross-check `[port-tfetch-spec] … sign_mismatches` (0 in every launch). Table from step 0: 00 / 3F / FF.
+- spirv-val 1,564 / 1,564; screenshots identical in look; 0 pipeline failures.
+- Run 103bt: −3.1 ms (FAST pair) and −3.0 ms (SLOW pair). Default stays off until the user playtest.
