@@ -141,8 +141,8 @@ CORES_PRE=$(cores); CORES_FIX=none
 # A load burst doesn't help (2026-11-28): unpinned spinners stay off the paused cores, and pinned
 # ones (taskset f8) unpause them only while they run; core_ctl re-parks them right after.
 if [ "$CORE_CHECK" = 1 ] && [ "$CORES_PRE" != "4/1" ]; then
-  BOOST=$(adb shell "grep -c 'Boost: 1' /sys/devices/system/cpu/cpu7/core_ctl/global_state" | tr -d '\r')
-  abort "core_ctl has paused cores (mid/prime active = $CORES_PRE, want 4/1; boost-on CPUs=$BOOST): reboot the Thor, rerun (or pass --no-core-check)"
+  SB=$(adb shell "cat /proc/sys/walt/sched_boost 2>/dev/null" | tr -d '\r ')
+  abort "core_ctl has paused cores (mid/prime active = $CORES_PRE, want 4/1; sched_boost=$SB, was 1 in all 86 fast snapshots and 0 in all 14 slow ones): check ClusterTune / boost setting, rerun (or pass --no-core-check)"
 fi
 
 latest_log() { adb shell "ls $DEV_USER/logs/" | tr -d '\r' | grep -E '^toohuman_[0-9]+\.log$' | sort | tail -1; }
