@@ -1,0 +1,62 @@
+# T-050: Pixel-shader variants with the texture sign modes fixed at compile time (option A)
+
+**Run:** Run 103bt (+ step 0 counter)   **Type:** performance (visually invariant), startup cvar, default **off** until measured
+**Written by:** Claude Code, 2026-11-28. **Needs the user's OK before implementation** (behavior change, and one design decision below).
+
+## Goal
+Today every texture fetch decides at runtime, per pixel, how to decode each component (unsigned / signed / biased / gamma), and keeps a second, signed-view sample. The probe T-048 (Run 103br) showed that this costs ~4.5 ms of bridge GPU (45.65 → 41.15 ms, p50 50 → 34 ms). The sign modes come from the fetch constants and are fixed for a whole draw. This card makes the pipeline pick a pixel-shader variant compiled for the draw's actual sign modes, so the shader does exactly the needed decoding in straight-line code, with one sample.
+
+## Evidence
+| Fact | Source |
+|---|---|
+| Removing sign handling (probe): −4.5 ms GPU; top PS 2,864 → 1,574 instructions, flow control 105 → 5 | Run 103br |
+| Bridge main-RT textures: unsigned + gamma components only; **0 signed, 0 biased** | Run 103bs |
+| 62 PS ↔ 62 (PS, signs) combinations: each PS sees one combination; 2 / 16 / 45 cover 50 / 90 / 99 % of draws | Run 103bs |
+| `DontFlatten` removal (option C): no change in the driver's code | Run 103bs |
+
+- **Hypothesis H-TS1:** fixed sign modes give most of the probe's gain while staying correct. **Expected (hypothesis):** −2.5 to −4 ms bridge GPU; the gamma decode stays (straight-line `PWLGammaToLinear` per gamma component). Visual output identical: each variant runs the same decode the general shader would choose for that draw.
+
+## Design
+**Key.** The pixel-shader `Modification` is a 64-bit union; its declared fields end at bit 48 (`interpolator_mask` 16 + `interpolators_centroid` 16 + 17 bits in word 1). Bits 50–63 (14 bits) are unused.
+- Per texture fetch constant used by the shader (its unique fetch constants from `Shader::texture_bindings()`, sorted ascending, first 7), a 2-bit **sign class**:
+  - 0: general (today's runtime code, always correct),
+  - 1, 2, 3: one of three fixed swizzled-sign bytes, chosen from step 0's data (expected: all unsigned `0x00`, the dominant gamma-RGB + unsigned-alpha byte, and the next most common).
+- Any texture whose byte isn't one of the three, or an 8th+ fetch constant, stays class 0. So any combination renders correctly, and the variant count is bounded (at most 4⁷ per shader; in practice ~1 per PS on the bridge).
+- No persistence problem: the classes are a fixed table in the code, so a stored pipeline from an earlier launch decodes to the same signs.
+
+**Decision for the user: how to store the 14 bits.**
+- (a) Write them into `Modification::value` with shifts in the `.cpp` files, leaving the header untouched (rule-compliant). Add a startup self-check that the declared fields never reach bit 50, logging an error and disabling the feature if they do.
+- (b) Declare a named bitfield in `include/rex/graphics/pipeline/shader/spirv_translator.h`. Cleaner, but it edits an SDK header struct, which `.clinerules/00-project-core.md` forbids. The size doesn't change, and `port/` doesn't include this header (checked), but it's still an exception the user would have to grant.
+- **Recommendation: (a).**
+
+**Where.**
+1. `src/graphics/vulkan/command_processor.cpp`, right after `GetCurrentPixelShaderModification` (around line 5448), when the cvar is on:
+   - for each of the PS's unique fetch constants, get the swizzled signs with the static `TextureCache::BindingInfoFromFetchConstant(regs.GetTextureFetch(fc), key, &signs)`;
+   - map each to its class and OR the classes into `pixel_shader_modification.value` bits 50–63.
+   This must come before `GetOrCreateTranslation`, so the variant is part of the translation and the pipeline key.
+2. `src/graphics/pipeline/shader/spirv_translator_fetch.cpp`, `ProcessTextureFetchInstruction` (pixel shaders only, only with `features_.image_view_format_swizzle`):
+   - Look up this fetch's class from the modification bits (rank of its fetch constant among the shader's sorted unique fetch constants).
+   - If class ≠ 0: the signs are compile-time constants. Sample the unsigned view only (no `if`, no signed sample; only valid when the byte has no signed component). Per result component, unsigned → as sampled, gamma → `PWLGammaToLinear` inline. No `OpSwitch`, no phi. `is_all_signed` / `is_any_signed` become constant false, so `QueryTextureLod` uses the unsigned view.
+   - Class 0: unchanged code.
+3. Vertex shaders: unchanged (they also fetch textures; separate card if it matters).
+4. Startup cvar `vulkan_spirv_tfetch_specialize` (bool, default false, `kInitOnly`). `[port-tfetch-spec] enabled=… table=…` logged once. Counters: variants created, and draws per frame with class ≠ 0 textures (added to `[port-tex-signs]`).
+
+## Runs
+0. **Step 0, instrumentation (no OK needed):** extend `[port-tex-signs]` with a histogram of per-texture swizzled-sign bytes on main-RT draws (top 8). This fixes classes 1–3. One launch.
+1. Build with the cvar; `dump_shaders` + `spirv-val` (must be 0 failures); driver stats for the top PS (expected near the probe's 1,574 instructions for `CCE0`, plus the gamma math).
+2. Warm-up launch with the cvar on, then 4 warm launches A B A B (`--attract 10`, cache on, core check on). Rule: B ≤ A − 1.5 ms in both pairs, with correct screenshots. Report pipelines created at startup and new pipelines per scene (variant cost).
+3. If supported: user playtest (bridge, combat, boss; watch for wrong colors / brightness, and compile hitches when entering new areas), then default on.
+
+## Risks
+- **Wrong class mapping** → wrong brightness or colors. Mitigation: one shared table and sign-byte decode, used by both sides; spirv-val; screenshots; playtest.
+- **Variant growth** in other scenes → first-visit compile hitches (each new variant compiles once, then is cached). Measured in the playtest.
+- **The 2-bit table may not fit other scenes' patterns** → those textures use class 0 (correct, just not faster).
+
+## Do not touch
+- `port/generated/**`, `include/rex/**` (with design (a)), vertex fetch, the multiply emulation, `VulkanSharedMemory`, texture-cache binding logic.
+
+## Build / verify
+```bash
+cmake --build sdk/rexglue-sdk/out/build/android-arm64 --target rexruntime rexgpu-xenos -j8
+```
+Success = no `error:` lines; then `.clinerules/20-build-deploy.md`.
