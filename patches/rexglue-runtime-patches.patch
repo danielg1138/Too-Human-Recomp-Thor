@@ -1519,7 +1519,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..1e001c5 100644
+index a744375..4bd0854 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -2280,7 +2280,7 @@ index a744375..1e001c5 100644
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103bt-tfspec date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103bw-tfspec-on date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
@@ -4648,7 +4648,7 @@ index 305380e..b4d4f5b 100644
    }
  
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
-index 001f36b..1476b7b 100644
+index 001f36b..c04d785 100644
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
 @@ -11,9 +11,12 @@
@@ -4718,7 +4718,7 @@ index 001f36b..1476b7b 100644
 +                     "into main-RT (0x0C84000) and other passes ([port-shader-draws]); 0 = off")
 +    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 +
-+REXCVAR_DEFINE_BOOL(vulkan_spirv_tfetch_specialize, false, "GPU/Vulkan",
++REXCVAR_DEFINE_BOOL(vulkan_spirv_tfetch_specialize, true, "GPU/Vulkan",
 +                    "T-050: pixel-shader variants with the texture sign modes of the draw fixed "
 +                    "at compile time (one sample, no per-component sign switch)")
 +    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
