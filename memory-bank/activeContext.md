@@ -19,6 +19,9 @@
 - Outside the main RT: real `xfer` 4.9 ms (depth ping-pong), post-processing resolve → texture round trip ≈ 8.4 ms (resolve 4.5 + load 2.1 + copy 1.8), CPU DRAM traffic slows the GPU (Run 103av).
 - **Retired (2026-11-28 audit, screenshots re-checked):** the Run 103au "build-dependent 25–35 % GPU slowdown" was broken rendering (`shots/toohuman_083/084/086_bridge.png`), not the same GPU work. The cross-build rule and the bus-vote lever built on it are void. Correction in `RUN_LOG.md`.
 
+## Current plan: `docs/PLAN_THOR_30FPS_V3.md` (2026-12-20)
+Written after a three-week break: audit, upstream review (rexglue-sdk v0.15 + GPU phase 3 stack; thextictac game fork progression work) and phases 0–5. **Next: Phase 0** (push backup with user OK, reboot/FAST check, T-050 playtest → default on). The 2026-11-28 list below is kept for its history; V3 supersedes it.
+
 ## Plan (agreed with the user 2026-11-28, from the audit, adjusted)
 1. ~~Housekeeping: RUN_LOG correction, this file, `progress.md`, screenshot check in `thor_bench.sh`.~~
 2. ~~Driver shader statistics~~ done (Run 103bj, T-043; `vulkan_pipeline_stats = true` + `vulkan_pipeline_cache_file = false`, summary `scripts/android/pso_stats.py LOG`). **Confirmed:** every VS texture-read count is a multiple of 4 (the binding switch = 4 loads per dword). Median VS ~2,000 driver instructions, PS ~1,830. Scratch rare (10/93 VS, 46/1,167 PS), but **all 7 VS with labels use scratch** (hypothesis: the program-counter loop). No VS uses dynamic register addressing. Stats unweighted (next counter: main-RT draws per VS/PS hash).

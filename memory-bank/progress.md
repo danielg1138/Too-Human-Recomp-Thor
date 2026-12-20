@@ -1,6 +1,6 @@
 # Progress
 
-## Plan status (`docs/PLAN_THOR_30FPS_V2.md`)
+## Plan status (`docs/PLAN_THOR_30FPS_V2.md`; current plan: `docs/PLAN_THOR_30FPS_V3.md`, 2026-12-20)
 | Phase | Status |
 |---|---|
 | M0 measurement foundation (histogram, spike log, GPU validation, per-pass timing, system sampler) | ✅ Done (Run 102 build `M0-telemetry-v2`) |
