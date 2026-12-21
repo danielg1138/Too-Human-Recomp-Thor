@@ -1519,7 +1519,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..e425a94 100644
+index a744375..7d74715 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -1554,13 +1554,17 @@ index a744375..e425a94 100644
  #include <rex/graphics/command_processor.h>
  #include <rex/graphics/flags.h>
  #include <rex/graphics/graphics_system.h>
-@@ -37,7 +53,17 @@
+@@ -37,7 +53,21 @@
  
  REXCVAR_DEFINE_BOOL(vsync, true, "GPU", "Enable vertical sync");
  
 -REXCVAR_DEFINE_BOOL(clear_memory_page_state, true, "GPU",
 +REXCVAR_DEFINE_BOOL(gpu_coarse_timers, true, "GPU",
 +                    "Enable low-overhead coarse per-frame/submission timers (pm4, def_exec, submit, pres, wfn)")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
++REXCVAR_DEFINE_BOOL(cp_type0_bulk, true, "GPU",
++                    "T-054 (#763): use WriteRegisterRangeFromRing bulk path in ExecutePacketType0")
 +    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 +
 +REXCVAR_DEFINE_BOOL(perf_sys_sampler_async, true, "GPU",
@@ -1573,7 +1577,7 @@ index a744375..e425a94 100644
                      "Refresh page-valid state from GPU-written memory at frame end. "
                      "Disable for minor CPU overhead reduction, but may break memory coherency.")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
-@@ -80,12 +106,292 @@ REXCVAR_DEFINE_BOOL(async_shader_compilation, true, "GPU",
+@@ -80,12 +110,292 @@ REXCVAR_DEFINE_BOOL(async_shader_compilation, true, "GPU",
                      "pipelines are being prepared.")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
@@ -1866,7 +1870,7 @@ index a744375..e425a94 100644
  ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
    if (value == "fast") {
      return ReadbackResolveMode::kFast;
-@@ -99,6 +405,409 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
+@@ -99,6 +409,409 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
    return ReadbackResolveMode::kDisabled;
  }
  
@@ -2276,16 +2280,16 @@ index a744375..e425a94 100644
  }  // namespace
  
  CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
-@@ -116,6 +825,8 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
+@@ -116,6 +829,8 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103cb-fastmul-on date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103cc-cp-fast-on date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
    // VdGetCurrentDisplayGamma.
-@@ -211,17 +922,19 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -211,17 +926,19 @@ void CommandProcessor::WorkerThreadMain() {
      }
  
      uint32_t write_ptr_index = write_ptr_index_.load();
@@ -2308,7 +2312,7 @@ index a744375..e425a94 100644
            rex::thread::Wait(write_ptr_index_event_.get(), true,
                              std::chrono::milliseconds(wait_time_ms));
          }
-@@ -230,22 +943,34 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -230,22 +947,34 @@ void CommandProcessor::WorkerThreadMain() {
          loop_count++;
          write_ptr_index = write_ptr_index_.load();
        } while (worker_running_ && pending_fns_.empty() &&
@@ -2352,7 +2356,7 @@ index a744375..e425a94 100644
      }
  
      // FIXME: We're supposed to process the WAIT_UNTIL register at this point,
-@@ -312,12 +1037,16 @@ bool CommandProcessor::SetupContext() {
+@@ -312,12 +1041,16 @@ bool CommandProcessor::SetupContext() {
  void CommandProcessor::ShutdownContext() {}
  
  void CommandProcessor::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
@@ -2369,7 +2373,7 @@ index a744375..e425a94 100644
    // CP_RB_RPTR_ADDR Ring Buffer Read Pointer Address 0x70C
    // ptr = RB_RPTR_ADDR, pointer to write back the address to.
    read_ptr_writeback_ptr_ = ptr;
-@@ -614,27 +1343,36 @@ void CommandProcessor::ReturnFromWait() {}
+@@ -614,27 +1347,36 @@ void CommandProcessor::ReturnFromWait() {}
  
  uint32_t CommandProcessor::ExecutePrimaryBuffer(uint32_t read_index, uint32_t write_index) {
    SCOPE_profile_cpu_f("gpu");
@@ -2413,7 +2417,7 @@ index a744375..e425a94 100644
  
    // Execute commands!
    memory::RingBuffer reader(memory_->TranslatePhysical(ptr), count * sizeof(uint32_t));
-@@ -643,20 +1381,20 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
+@@ -643,20 +1385,20 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
      if (!ExecutePacket(&reader)) {
        // Return up a level if we encounter a bad packet.
        REXGPU_ERROR("**** INDIRECT RINGBUFFER: Failed to execute packet.");
@@ -2436,7 +2440,7 @@ index a744375..e425a94 100644
        break;
      }
    } while (reader.read_count());
-@@ -674,10 +1412,16 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
+@@ -674,10 +1416,16 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
    }
  
    switch (packet_type) {
@@ -2455,7 +2459,7 @@ index a744375..e425a94 100644
      case 0x02:
        return ExecutePacketType2(reader, packet);
      case 0x03:
-@@ -695,9 +1439,14 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
+@@ -695,13 +1443,22 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
  
    uint32_t count = ((packet >> 16) & 0x3FFF) + 1;
    if (reader->read_count() < count * sizeof(uint32_t)) {
@@ -2473,7 +2477,15 @@ index a744375..e425a94 100644
    }
  
    uint32_t base_index = (packet & 0x7FFF);
-@@ -714,6 +1463,15 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
+   uint32_t write_one_reg = (packet >> 15) & 0x1;
++  if (!write_one_reg && count > 1 && REXCVAR_GET(cp_type0_bulk)) {
++    WriteRegisterRangeFromRing(reader, base_index, count);
++    return true;
++  }
+   for (uint32_t m = 0; m < count; m++) {
+     uint32_t reg_data = reader->ReadAndSwap<uint32_t>();
+     uint32_t target_index = write_one_reg ? base_index : base_index + m;
+@@ -714,6 +1471,15 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
  bool CommandProcessor::ExecutePacketType1(memory::RingBuffer* reader, uint32_t packet) {
    // Type-1 packet.
    // Contains two registers of data. Type-0 should be more common.
@@ -2489,7 +2501,7 @@ index a744375..e425a94 100644
    uint32_t reg_index_1 = packet & 0x7FF;
    uint32_t reg_index_2 = (packet >> 11) & 0x7FF;
    uint32_t reg_data_1 = reader->ReadAndSwap<uint32_t>();
-@@ -736,9 +1494,14 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -736,9 +1502,14 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
    auto data_start_offset = reader->read_offset();
  
    if (reader->read_count() < count * sizeof(uint32_t)) {
@@ -2507,7 +2519,7 @@ index a744375..e425a94 100644
    }
  
    // & 1 == predicate - when set, we do bin check to see if we should execute
-@@ -752,6 +1515,16 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -752,6 +1523,16 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      }
    }
  
@@ -2524,7 +2536,7 @@ index a744375..e425a94 100644
    bool result = false;
    switch (opcode) {
      case PM4_ME_INIT:
-@@ -760,19 +1533,30 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -760,19 +1541,30 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      case PM4_NOP:
        result = ExecutePacketType3_NOP(reader, packet, count);
        break;
@@ -2559,7 +2571,7 @@ index a744375..e425a94 100644
      case PM4_REG_RMW:
        result = ExecutePacketType3_REG_RMW(reader, packet, count);
        break;
-@@ -797,24 +1581,42 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -797,24 +1589,42 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      case PM4_EVENT_WRITE_ZPD:
        result = ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
        break;
@@ -2608,7 +2620,7 @@ index a744375..e425a94 100644
      case PM4_IM_LOAD:
        result = ExecutePacketType3_IM_LOAD(reader, packet, count);
        break;
-@@ -881,8 +1683,8 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -881,8 +1691,8 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
  
      default:
        REXGPU_INFO("Unimplemented GPU OPCODE: 0x{:02X}\t\tCOUNT: {}\n", opcode, count);
@@ -2618,7 +2630,7 @@ index a744375..e425a94 100644
        break;
    }
  
-@@ -913,9 +1715,15 @@ bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader, uint32
+@@ -913,9 +1723,15 @@ bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader, uint32
  bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader, uint32_t packet,
                                                      uint32_t count) {
    SCOPE_profile_cpu_f("gpu");
@@ -2634,7 +2646,7 @@ index a744375..e425a94 100644
    for (int n = 0; n < 6; n++) {
      if (cpu_mask & (1 << n)) {
        if (graphics_system_) {
-@@ -958,6 +1766,331 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
+@@ -958,6 +1774,331 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
    uint32_t frontbuffer_height = reader->ReadAndSwap<uint32_t>();
    reader->AdvanceRead((count - 4) * sizeof(uint32_t));
  
@@ -2966,7 +2978,7 @@ index a744375..e425a94 100644
    IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
  
    ++counter_;
-@@ -989,6 +2122,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -989,6 +2130,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
  
    bool is_memory = (wait_info & 0x10) != 0;
  
@@ -2978,7 +2990,7 @@ index a744375..e425a94 100644
    bool matched = false;
    do {
      uint32_t value = 0;
-@@ -1030,15 +2168,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1030,15 +2176,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
          break;
      }
      if (!matched) {
@@ -3000,7 +3012,7 @@ index a744375..e425a94 100644
          rex::thread::SyncMemory();
          ReturnFromWait();
  
-@@ -1052,6 +2190,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1052,6 +2198,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
      }
    } while (!matched);
  
@@ -3018,7 +3030,7 @@ index a744375..e425a94 100644
    return true;
  }
  
-@@ -1291,82 +2440,86 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
+@@ -1291,82 +2448,86 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
    // when true, render conditionally based on query result
    // uint32_t viz_use = viz_query_condition & 0x100;
  
@@ -4202,7 +4214,7 @@ index d49e9c3..25e37ab 100644
            "PrimitiveProcessor: Failed to request index buffer 0x{:08X}, 0x{:X} "
            "bytes needed, in the shared memory",
 diff --git a/src/graphics/shared_memory.cpp b/src/graphics/shared_memory.cpp
-index ec0df7c..3e5de40 100644
+index ec0df7c..a229235 100644
 --- a/src/graphics/shared_memory.cpp
 +++ b/src/graphics/shared_memory.cpp
 @@ -10,7 +10,10 @@
@@ -4216,7 +4228,7 @@ index ec0df7c..3e5de40 100644
  #include <utility>
  
  #include <rex/assert.h>
-@@ -19,9 +22,325 @@
+@@ -19,9 +22,328 @@
  #include <rex/graphics/shared_memory.h>
  #include <rex/math.h>
  #include <rex/memory.h>
@@ -4230,6 +4242,9 @@ index ec0df7c..3e5de40 100644
 +                     "T-031: widen vertex-fetch shared-memory requests to aligned blocks of this "
 +                     "many KB (power of two; 0 = off). Default 0 since Run 103bb: on, it drew broken "
 +                     "meshes in user playtests (Runs 103ay/103az)");
++REXCVAR_DEFINE_BOOL(shm_request_lockfree, true, "GPU",
++                    "T-053 (#757): lock-free RequestRanges fast path when all pages are valid")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
  namespace rex::graphics {
  
@@ -4542,7 +4557,7 @@ index ec0df7c..3e5de40 100644
  SharedMemory::SharedMemory(memory::Memory& memory) : memory_(memory) {
    page_size_log2_ = rex::log2_ceil(uint32_t(rex::memory::page_size()));
  }
-@@ -291,8 +610,15 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
+@@ -291,8 +613,15 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
    uint32_t valid_block_first = valid_page_first >> 6;
    uint32_t valid_block_last = valid_page_last >> 6;
  
@@ -4559,7 +4574,15 @@ index ec0df7c..3e5de40 100644
  
      for (uint32_t i = valid_block_first; i <= valid_block_last; ++i) {
        uint64_t valid_bits = UINT64_MAX;
-@@ -309,9 +635,14 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
+@@ -302,16 +631,21 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
+       if (i == valid_block_last && (valid_page_last & 63) != 63) {
+         valid_bits &= (uint64_t(1) << ((valid_page_last & 63) + 1)) - 1;
+       }
+-      system_page_flags_valid_[i] |= valid_bits;
++      __atomic_fetch_or(&system_page_flags_valid_[i], valid_bits, __ATOMIC_RELEASE);
+       uint64_t& gpu_written = system_page_flags_valid_and_gpu_written_[i];
+       gpu_written = written_by_gpu ? (gpu_written | valid_bits) : (gpu_written & ~valid_bits);
+     }
    }
  
    if (memory_invalidation_callback_handle_) {
@@ -4574,10 +4597,44 @@ index ec0df7c..3e5de40 100644
    }
  }
  
-@@ -342,6 +673,28 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -342,6 +676,62 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
      return true;
    }
  
++  // T-053 (#757): lock-free fast path when all requested pages are already valid.
++  // Any page marked valid in system_page_flags_valid_ already had its host GPU
++  // sparse memory allocated before becoming valid.
++  if (REXCVAR_GET(shm_request_lockfree) &&
++      REXCVAR_GET(shm_vertex_upload_block_kb) <= 0) {
++    bool all_valid = true;
++    for (size_t i = 0; i < count; ++i) {
++      uint32_t start = ranges[i].first;
++      uint32_t length = ranges[i].second;
++      if (!length) continue;
++      if (start > kBufferSize || (kBufferSize - start) < length) return false;
++      uint32_t page_first = start >> page_size_log2_;
++      uint32_t page_last = (start + length - 1) >> page_size_log2_;
++      uint32_t block_first = page_first >> 6;
++      uint32_t block_last = page_last >> 6;
++      for (uint32_t b = block_first; b <= block_last; ++b) {
++        uint64_t mask = UINT64_MAX;
++        if (b == block_first) mask &= ~((uint64_t(1) << (page_first & 63)) - 1);
++        if (b == block_last && (page_last & 63) != 63) {
++          mask &= (uint64_t(1) << ((page_last & 63) + 1)) - 1;
++        }
++        uint64_t valid = __atomic_load_n(&system_page_flags_valid_[b], __ATOMIC_ACQUIRE);
++        if ((valid & mask) != mask) {
++          all_valid = false;
++          break;
++        }
++      }
++      if (!all_valid) break;
++    }
++    if (all_valid) {
++      return true;
++    }
++  }
++
 +#if PORT_UPLOAD_TELEMETRY
 +  // T-008/T-009: per-caller call count and requested bytes (counters only, no timers).
 +  const uint8_t port_caller = PortShmCallerCurrent();
@@ -4603,7 +4660,7 @@ index ec0df7c..3e5de40 100644
    // Some texture or buffer is empty, for example - safe to draw in this case.
    std::vector<std::pair<uint32_t, uint32_t>> merged_ranges;
    merged_ranges.reserve(count);
-@@ -354,6 +707,15 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -354,6 +744,15 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
      if (start > kBufferSize || (kBufferSize - start) < length) {
        return false;
      }
@@ -4619,7 +4676,7 @@ index ec0df7c..3e5de40 100644
      merged_ranges.emplace_back(start, length);
    }
    if (merged_ranges.empty()) {
-@@ -404,7 +766,13 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -404,7 +803,13 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
      upload_ranges_.emplace_back(page_start, page_count);
    };
    {
@@ -4634,7 +4691,7 @@ index ec0df7c..3e5de40 100644
      for (const std::pair<uint32_t, uint32_t>& range : merged_ranges) {
        uint32_t page_first = range.first >> page_size_log2_;
        uint32_t page_last = (range.first + range.second - 1) >> page_size_log2_;
-@@ -453,6 +821,19 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -453,6 +858,19 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
          append_upload_range(range_start, page_last + 1 - range_start);
        }
      }
@@ -4654,7 +4711,7 @@ index ec0df7c..3e5de40 100644
    }
  
    COUNT_profile_set("gpu/shared_memory/request_ranges_count", uint32_t(count));
-@@ -461,11 +842,16 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -461,11 +879,16 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
    COUNT_profile_set("gpu/shared_memory/request_ranges_upload_count",
                      uint32_t(upload_ranges_.size()));
  
@@ -4675,6 +4732,15 @@ index ec0df7c..3e5de40 100644
  }
  
  bool SharedMemory::RequestRange(uint32_t start, uint32_t length) {
+@@ -524,7 +947,7 @@ std::pair<uint32_t, uint32_t> SharedMemory::MemoryInvalidationCallback(
+     if (i == block_last && (page_last & 63) != 63) {
+       invalidate_bits &= (uint64_t(1) << ((page_last & 63) + 1)) - 1;
+     }
+-    system_page_flags_valid_[i] &= ~invalidate_bits;
++    __atomic_fetch_and(&system_page_flags_valid_[i], ~invalidate_bits, __ATOMIC_RELEASE);
+     system_page_flags_valid_and_gpu_written_[i] &= ~invalidate_bits;
+   }
+ 
 diff --git a/src/graphics/util/draw.cpp b/src/graphics/util/draw.cpp
 index 305380e..b4d4f5b 100644
 --- a/src/graphics/util/draw.cpp
