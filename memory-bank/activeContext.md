@@ -1,12 +1,16 @@
 # Active Context (update after every run)
 
 **As of:** 2026-12-20. Pruned to current truth; old run-by-run notes are in `RUN_LOG.md` and git history.
-**Last completed runs:** Run 103bu (T-050 first combat playtest: 199 cold compiles → 85 °C + LMK 96 s freeze + async-compile pop-in) and Run 103bv (warm-cache T-050 re-check: clean visuals, 0 sign mismatches, `VmRSS` 1.01–1.40 GB, 68–75 °C, bridge/combat 45.6 ms GPU vs 48.7 in 103bl).
-**Deployed build on the Thor:** `R103bw-tfspec-on` = T-050 (`vulkan_spirv_tfetch_specialize`) **default on**, T-044 (`vulkan_shared_memory_nonuniform`) **default on**, T-031 off, persisted `VkPipelineCache` (T-017), separate present queue (T-006), VFS listing cache (T-010). Device `toohuman.toml` is clean baseline; bench save on device.
+**Last completed runs:** Run 103bx (`H-CAP1`: uncapping ClusterTune cut CP busy −4.3 ms / −11.9% at +8–14 °C, max 87.6 °C → keep cap on, Phase 4 CP ports needed), Run 103by (permanent `.xpso` OOM fix `vulkan_skip_xpso_startup_prewarm` default on, ~9 GB `kgsl` RAM saved), Run 103bz (Probe 2.1 VS+PS mul+`OpDot`: −5.8 ms GPU, bridge hits 30 FPS `p50=33.7`), Run 103ca (T-052 `vulkan_spirv_fast_mul` 327/327 `spirv-val` + 12-min playtest through boss + new room: visually clean, `MemAvailable=8.79 GB`, interior `33.4 ms` / bridge combat `33.6 ms` at 30 FPS, boss GPU `49.2 ms` −14.1 ms vs 103bl, **heavy combat/boss now CP-bound**).
+**Deployed build on the Thor:** `R103cb-fastmul-on` = T-052 (`vulkan_spirv_fast_mul`) **default on**, T-051 (`vulkan_skip_xpso_startup_prewarm`) **default on**, T-050 (`vulkan_spirv_tfetch_specialize`) **default on**, T-044 (`vulkan_shared_memory_nonuniform`) **default on**, T-031 off, persisted `VkPipelineCache` (T-017), separate present queue (T-006), VFS listing cache (T-010). Device `toohuman.toml` is clean baseline; bench save on device.
 
-## Where we are (bridge idle, 4,305 d/f, Thor `FAST` session)
-- p50 **49.2–49.7 ms**, frame GPU **~42.5 ms** (T-050 default on; was 45.5 with T-044, 47.9 before), CP busy ~28 ms. Still GPU-bound on the bridge. Bridge/early combat (4,462 d/f): **45.6 ms** GPU (Run 103bv, vs 48.7 in 103bl). Heavy bridge combat (7,300 d/f, pre-T-050): 49–66 ms GPU, 40–44 ms CP busy; **boss arena (~8,100 d/f, pre-T-050): ~63 ms GPU, 45–59 ms CP busy (Run 103bl): CPU-bound there too.**
-- Phase 1.1 (existing logs, zero code): all non-main-RT render passes combined are only **2.8 ms** (bridge) / **3.2–3.8 ms** (boss); ~83% of the boss GPU frame (~50–53.5 ms) is Main RT (`0x0C84000`, 36–43 ms) + `xfer` (8.8–10.8 ms, ~1,880 guest depth draws/f).
+## Where we are (2026-12-20, `R103cb-fastmul-on`)
+- **Bridge idle (4,305 d/f):** p50 **33.6 ms (30 FPS!)**, frame GPU **36.1 ms** (was 47.9 before T-044/T-050/T-052!), Main RT `17.7 ms` (was 27.7 ms), CP busy ~30–31 ms (SLOW session).
+- **Interior (3,538 d/f):** p50 **33.4 ms (30 FPS!)**, GPU **34.7 ms**, CP busy 29.0 ms (Run 103ca).
+- **Bridge / early combat (4,627 d/f):** p50 **33.6 ms (30 FPS!)**, GPU **35.6 ms**, CP busy 31.3 ms (Run 103ca).
+- **Post-boss (5,063 d/f):** GPU **36.7 ms** (already 30 FPS GPU budget!), **CP busy 35.2 ms** → **CP-bound** at p50 49.7 ms.
+- **Heavy combat (7,268 d/f) / Boss (8,129 d/f) / New room (8,532 d/f):** GPU **43.5 / 49.2 / 43.6 ms**, **CP busy 45.4 / 51.6 / 47.4 ms** → **all now CP-bound** (`busy > gpu`).
+- Phase 1.1 (existing logs, zero code): all non-main-RT render passes combined are only **2.8 ms** (bridge) / **3.2–3.8 ms** (boss); ~83% of the boss GPU frame is Main RT (`0x0C84000`) + `xfer` (including ~1,880 guest depth draws/f).
 - **30 fps on the bridge needs frame GPU ≤ ~37 ms** (every probe arm at 36.8–37.1 ms ran p50 33.2–33.6 ms). Combat and boss need much more.
 - Fixed since Run 102: warm boot 168 → 16 s (T-017), lock stalls gone (T-010), every guest frame presented (T-004/T-006).
 - Main RT `0x0C84000` ≈ 27.7 of 47.8 ms GPU. Breakdown from the probe sweep (Runs 103bc–103bi, main RT, ceilings, not additive):
@@ -23,8 +27,8 @@
 
 ## Current plan: `docs/PLAN_THOR_30FPS_V4.md` (2026-12-20, reviewed in `PLAN_V4_REVIEW.md`)
 Re-ordered fastest path to stable 30 FPS across bridge, combat, and boss (sits alongside `PLAN_THOR_30FPS_V3.md`). Save point `snapshot-pre-v4` tagged in both repos + APFS clone `~/Snapshots/too-human-2026-12-20-pre-v4`.
-- **Done:** Phase 0 (T-050 playtested and defaulted on in `R103bw-tfspec-on`), Phase 1.1 (post-processing pass sizing from existing logs).
-- **Next:** Phase 1.2 (`H-CAP1` ClusterTune off vs. on on the boss save) → Phase 2 (VS+PS multiply/`OpDot` probe, trivial-PS probe, VS `9C5C` tfetch sign counter).
+- **Done:** Phase 0 (T-050 default on), Phase 1.1 (post-pass sizing), Phase 1.2 (`H-CAP1`), T-051 (`.xpso` OOM fix default on), Phase 2.1 + 3.1 (T-052 `vulkan_spirv_fast_mul` default on in `R103cb-fastmul-on`).
+- **Next:** **Phase 4 (CP optimization)** — now the #1 bottleneck in 5,000–8,500 d/f combat/boss: (4.1) per-draw CP cost counter, (4.2) small surgical upstream CP ports (`#757` lock-free `RequestRange`, `#763` bulk register writes, `#764` viewport reuse, `#766` cheaper draw extent), (4.3) dynamic UBO constants (`#752` subset — CP win + potential GPU win). Also Phase 3.2 (VS `9C5C` tfetch sign specialization) for extra GPU headroom in 8,100 d/f boss combat.
 
 ## Plan (agreed with the user 2026-11-28, from the audit, adjusted)
 1. ~~Housekeeping: RUN_LOG correction, this file, `progress.md`, screenshot check in `thor_bench.sh`.~~

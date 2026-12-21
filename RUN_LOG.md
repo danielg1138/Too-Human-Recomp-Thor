@@ -99,6 +99,8 @@ Every run strictly adheres to:
 | **103bw** | T-050 default on (`R103bw-tfspec-on`, `vulkan_spirv_tfetch_specialize = true` default) + `.xpso` OOM diagnosis | `toohuman_146` (smoke OK, 2.0 s warm), `_147` (boss save OOM kill by LMK at 2,500 pipelines) | With `.xpso` (2,473 eager pipelines): `MemAvailable` **12.97 → 2.60 → 0 GB** (killed). Without `.xpso`: **`11.67 GB` menu / `9.34 GB` boss** (`VmRSS` 1.00 GB) | **Confirmed:** 2,473 eager `VkPipeline`s from `.xpso` consumed **~9–10 GB** of Qualcomm `kgsl` kernel/GPU memory (~4 MB/pipeline) | **T-050 default on verified.** Needs permanent cvar to skip eager `.xpso` startup pre-creation on Android while keeping `.pcache` |
 | **103bx** | **H-CAP1** (Phase 1.2): ClusterTune ON (`2.05/2.09 GHz`) vs. OFF (`2.80/3.19 GHz`) on boss save (`R103bw-tfspec-on`, `.xpso` cleared) | `toohuman_148` (Arm A, capped) vs. `toohuman_149` (Arm B, uncapped); matched steady **5,151 vs. 5,172 d/f** | Arm A: **54.2 ms** gpu, **36.1 ms** CP busy, **70.6 °C** (max 73.4). Arm B: **54.6 ms** gpu, **31.8 ms** CP busy, **78.5–80.9 °C** (max 87.6) | Uncapping cut CP busy **−4.3 ms (−11.9%)** at **+8 to +14 °C** thermal cost; GPU unchanged (680 MHz) | **H-CAP1 partial (−11.9% CP busy, steep heat cost).** Clocks alone won't solve 8,100 d/f boss CP (~47 ms → ~41 ms); **Phase 4 CP ports are needed.** User decides whether to keep ClusterTune cap |
 | **103by** | Permanent `.xpso` OOM fix (`R103by-skipxpso`, cvar `vulkan_skip_xpso_startup_prewarm = true` default) | `toohuman_150.log` smoke check; `.pcache` 64.4 MB loaded | `[port-pso-startup] skipped=1 stored=482 pcache=on`; `MemAvailable` **7.35 GB** in attract 3D; `sign_mismatches=0` | Instant startup, `.pcache` warm, `.xpso` preserved untouched on disk, zero OOM risk | **Permanent `.xpso` OOM fix confirmed & defaulted on.** Next: Phase 2 GPU probes (2.1 VS+PS mul/`OpDot`, 2.2 trivial PS) |
+| **103bz** | **Probe 2.1** (`R103bz-probe-fastmul`, reverted, patch archived): drop SM3 `0*x=0` check + native `OpDot` in VS+PS (`probe_fast_mul`) | `toohuman_151` (A off) vs. `toohuman_152` (B on); 26 w each, `4,305 d/f`, same SLOW state (`core_ctl 3/1`) | A: **42.1 ms** gpu, p50 **49.3** (Main RT 23.11). B: **36.3 ms** gpu, p50 **33.7** (Main RT **17.71**) | **−5.8 ms frame GPU (−5.4 ms Main RT), bridge hits 30 FPS (`p50 = 33.7 ms`)!** Screenshots (`2.3 MB`) visually identical, 0 `VK_ERROR` | **Huge win (−5.8 ms GPU, biggest shader lever yet).** Ready to promote to Phase 3.1 shippable cvar (`vulkan_spirv_fast_mul`, `spirv-val` + combat/boss playtest) |
+| **103ca** | Phase 3.1 shippable cvar (`R103ca-fastmul`, `vulkan_spirv_fast_mul = true`) + `spirv-val` + 12-min multi-area playtest | `toohuman_153` (`fastmul-val` + 327/327 `spirv-val`), `toohuman_154` (12-min playtest: bridge → combat → boss → post-boss → new room; SLOW session) | Bridge idle: **36.1 ms** gpu, p50 **33.6**. Interior (83 w, 3,538 d/f): **34.7 ms** gpu, p50 **33.4**. Boss (65 w, 8,129 d/f): **49.2 ms** gpu (**−14.1 ms** vs 103bl!), **CP busy 51.6 ms**. New room (8,532 d/f): **43.6 ms** gpu, **CP busy 47.4 ms** | `MemAvailable` **8.79 GB** after 12 min; 0 `VK_ERROR`, 0 T-050 sign mismatches; user: *"felt fairly smooth throughout! Best it's felt so far"* | **T-052 visually & perf cleared → ready to default on.** Heavy combat/boss is now **CP-bound** (`busy > gpu`); **Phase 4 CP ports** are now the #1 priority |
 
 ## Detailed Run Reports
 
@@ -2289,6 +2291,40 @@ Every run strictly adheres to:
   | **B (uncapped)** | `2016 / 2707–2803 / 1843–3187` | 5,172 | 50.3 | **54.6 ms** | **31.8 ms** | 65–84% | **78.5–80.9 °C** / 87.6 °C |
 - **Result:** Uncapping cut CP busy by **−4.3 ms (−11.9%)** (`36.1 → 31.8 ms`), left GPU unchanged (`54.2 vs 54.6 ms` at 680 MHz), and raised CPU temp by **+8 to +14 °C** (peaking at 87.6 °C). User observation: *"Doesn't feel substantially warmer, maybe a little."*
 - **Verdict:** **H-CAP1 partial (−11.9% CP busy at +8–14 °C).** Extrapolated to 8,100 d/f boss combat (~47 ms capped → ~41 ms uncapped), clocks alone will not bring boss CP under 30 ms; **Phase 4 upstream CP ports (`#757`, `#763`, `#764`, `#766`, `#752`) are needed.** Decision D3: user chooses whether to re-enable ClusterTune cap for cooler thermals (~70 °C).
+
+### Run 103bz: Probe 2.1 — VS+PS Fast Multiply + Native `OpDot` (`R103bz-probe-fastmul`, reverted)
+- **Context:** Phase 2.1 of [PLAN_THOR_30FPS_V4.md](docs/PLAN_THOR_30FPS_V4.md) (**probe**, user-approved D4; never shipped; patch archived as `docs/history/probes/T-052_probe_fast_mul.patch`; SDK reverted cleanly to `run-103by`). Startup cvar `probe_fast_mul`: skips `ZeroIfAnyOperandIsZero` and the `kMul`/`kMad` 5-op SM3 `0*x=0` check, and emits native SPIR-V `OpDot` for `kDp4`/`kDp3`/`kDp2Add` in **both VS and PS**.
+- **Hypothesis:** Dropping the 5-op SM3 zero-check and scalarized dot products across VS + PS saves 2–5 ms frame GPU on the bridge.
+- **Measurement (`thor_bench.sh fastmul-{A1,B1} --attract 10 --idle 50 --no-core-check --no-session-abort`, both arms in identical SLOW state, `core_ctl 3/1`, `gmhz=680`, `4,305 d/f`, 26 windows each):**
+  | Launch | Arm | d/f | p50 | p90 | max | Frame GPU | Main RT (`0x0C84000`) | Total `rp` | Temp | Shot |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | `toohuman_151` | A off | 4,305 | 49.3 | 50.4 | 66.3 | **42.1 ms** | 23.11 ms | 33.54 ms | 66.7 °C | 2.3 MB |
+  | `toohuman_152` | B on | 4,305 | **33.7** | 50.0 | **51.3** | **36.3 ms** | **17.71 ms** | **27.27 ms** | 74.2 °C | 2.3 MB |
+  - Sanity: `[port-probe-fastmul] enabled=1`; 0 `VK_ERROR` / pipeline creation failures; `toohuman_151_bridge.png` and `toohuman_152_bridge.png` are visually identical (no NaN bloom, lighting/snow/armor/HUD intact).
+- **Result:** **−5.8 ms frame GPU** (`42.1 → 36.3 ms`), **−5.40 ms** on the Main RT (`23.11 → 17.71 ms`), **−6.27 ms** total `rp` (`33.54 → 27.27 ms`), and **bridge `p50` dropped from 49.3 → 33.7 ms (30 FPS!)**.
+- **Verdict:** **Biggest single shader lever found so far (−5.8 ms on bridge, projected ~10+ ms in the 6,080-draw boss Main RT).** Ready to promote to a real Phase 3.1 cvar (`vulkan_spirv_fast_mul`, validated with `spirv-val` + 2-pair A/B + post-processing-heavy combat/boss playtest).
+
+### Run 103ca: Phase 3.1 `vulkan_spirv_fast_mul` — `spirv-val` & 12-Minute Multi-Area Playtest (`R103ca-fastmul`, T-052)
+- **Context:** Promoted Probe 2.1 to `vulkan_spirv_fast_mul` (default off, SDK `64212d7`, tag `R103ca-fastmul`). Validated on bridge (`toohuman_153.log`, `fastmul-val`) + `spirv-val` across all 327 dumped `.vk.bin.*` SPIR-V shaders, followed by a 12-minute user playtest (`toohuman_154.log`, ClusterTune ON `2.05/2.09 GHz`, `vulkan_spirv_fast_mul = true`) through bridge, bridge combat, interior, boss arena, post-boss combat, and a brand-new room. Post-boss save backed up to `docs/history/save_backups/2026-12-20_thor_playtest_154/`; clean toml and bench save restored.
+- **Hypothesis:** `vulkan_spirv_fast_mul` holds its −5.8 ms bridge win, scales strongly in combat/boss, passes `spirv-val`, and has no visible NaN/bloom artifacts in post-processing-heavy gameplay.
+- **Measurement (`toohuman_153.log`, `toohuman_154.log`):**
+  - `spirv-val --target-env vulkan1.3 --uniform-buffer-standard-layout --scalar-block-layout`: **327 / 327 passed (0 failures)**.
+  - `toohuman_153.log` (bridge idle, 22 w, 4,305 d/f): `p50=33.6`, **`gpu=36.1 ms`**, `temp=72.2 °C`, `[port-fast-mul] enabled=1`.
+  - `toohuman_154.log` (12-min playtest, 385 windows, SLOW session, `0 VK_ERROR`, `0 sign_mismatches`, `MemAvailable = 8.79 GB` at end):
+    | Segment | Windows | d/f | p50 | GPU | CP busy | Wait | Temp max | vs. Run 103bl GPU |
+    |---|---|---|---|---|---|---|---|---|
+    | Interior (`21:45:33–21:48:18`) | 83 | 3,538 | **33.4** | **34.7 ms** | 29.0 ms | 6.4 ms | 82.8 °C | **−8.0 ms** (was 42.7) |
+    | Bridge / early combat (`21:44:37–21:45:15`) | 20 | 4,627 | **33.6** | **35.6 ms** | 31.3 ms | 5.6 ms | 80.5 °C | **−13.1 ms** (was 48.7) |
+    | Post-boss (`21:50:32–21:52:45`) | 67 | 5,063 | 49.7 | **36.7 ms** | **35.2 ms** | 9.5 ms | 80.5 °C | — |
+    | Heavy bridge combat (`21:45:17–21:45:31`) | 8 | 7,268 | 50.2 | **43.5 ms** | **45.4 ms** | 7.4 ms | 82.1 °C | **−13 to −22 ms** (was 56–66) |
+    | Boss arena (`21:48:21–21:50:30`) | 65 | 8,129 | 66.3 | **49.2 ms** | **51.6 ms** | 8.7 ms | 80.1 °C | **−14.1 ms** (was 63.3) |
+    | Post-boss new room (`21:52:47–21:54:00`) | 37 | 8,532 | 50.1 | **43.6 ms** | **47.4 ms** | 3.9 ms | 78.9 °C | — |
+  - User observation: *"Felt fairly smooth throughout! This feels the best it's felt so far, I think."* No visual glitches, no crashes, no freezes.
+- **Result:**
+  1. **Confirmed:** massive GPU reductions across every scene (**−8.0 ms** interior, **−13 ms** bridge combat, **−14.1 ms** boss arena), bringing 3,500–4,600 d/f gameplay to **30 FPS (`p50 = 33.4–33.6 ms`)**.
+  2. **Confirmed bottleneck shift:** in every heavy segment (5,063 / 7,268 / 8,129 / 8,532 d/f), **CP busy now exceeds or matches GPU time** (`45.4 vs 43.5`, `51.6 vs 49.2`, `47.4 vs 43.6`), making heavy combat & bosses **CP-bound**!
+  3. **Confirmed:** `.xpso` startup-skip fix held **8.79 GB** free RAM across 12 minutes + a brand-new room.
+- **Verdict:** **T-052 (`vulkan_spirv_fast_mul`) cleared → flip default on.** Next priority: **Phase 4 CP ports** (`#757` lock-free `RequestRange`, `#763` bulk register writes, `#764` viewport reuse, `#766` draw extent, `#752` dynamic UBOs), plus VS `9C5C` tfetch specialization (~0.5–1.5 ms GPU).
 
 ## Audit 2026-11-02: Re-verification of Runs 067–093
 
