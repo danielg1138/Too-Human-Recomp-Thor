@@ -1,8 +1,8 @@
 # Active Context (update after every run)
 
 **As of:** 2026-12-26. Synced to [PLAN_THOR_30FPS_V5.md](docs/PLAN_THOR_30FPS_V5.md) after [AUDIT_2026_12_23.md](docs/AUDIT_2026_12_23.md). Old run-by-run notes are in `RUN_LOG.md` and git history.
-**Last completed runs:** Run 103ch (Steps 3.0–3.1: `thor_bench.sh` auto-backup + T-058 bridge 19-resolve audit `docs/AUDIT_STEP3_1_RESOLVE_XFER.md`), **Run 103ci** (Step 3.2 **Probe** trivial VS + ladder `toohuman_166`/`167`, reverted: total fragment cost `5.17 ms` ≈ Probe 2.2's `5.26 ms` PS shader cost → raster/MSAA fill ≈ 0–1 ms on bridge; **translated VS still costs ~8.4 ms @ 680 MHz** = `~6.5 ms` per-draw + `~1.9 ms` per-vertex).
-**Deployed APK on Thor:** `R103cf-vstsigns` (clean non-probe: T-056 `[port-vs-tex-signs]` + `gpu_per_draw_timers=false` + `#757` + `#763` + T-052 + T-051 + T-050 + T-044).
+**Last completed runs:** Run 103ch (Steps 3.0–3.1: `thor_bench.sh` auto-backup + T-058 bridge 19-resolve audit `docs/AUDIT_STEP3_1_RESOLVE_XFER.md`), Run 103ci (Step 3.2 **Probe** trivial VS + ladder `toohuman_166`/`167`: Main RT = `~8.4 ms` VS + `5.2 ms` PS + `~3.7 ms` floor; fill ≈ 0–1 ms on bridge), **Run 103cj** (Step 3.3 T-036 `toohuman_168`/`169`: H-T31a confirmed `unwatched=40 / stale_hits=363` and fixed `unwatched=0 / stale_hits=0` via writable-page clip; **−1.1 ms GPU** `35.9 → 34.8 ms`, **−1.2 ms CP** `20.3 → 19.1 ms`, default `0` pending manual-launcher playtest).
+**Deployed APK on Thor:** `R103cj-t036-fix` (T-036 fix default `0` + `#757` fast-path fix + T-058 + T-056 + T-055 `gpu_per_draw_timers=false` + `#757` + `#763` + T-052 + T-051 + T-050 + T-044).
 
 ## Where we are (2026-12-26, SLOW `sched_boost = 0`, `gmhz = 680`)
 - **Targets (Plan v5):** Stable 30 FPS requires **GPU ≤ ~32 ms** and **CP busy ≤ ~30 ms** (≥ 95% frames ≤ 34 ms). A 20 FPS boss fallback requires **GPU ≤ ~48 ms** and **CP busy ≤ ~48 ms** (boss CP `41.1 ms` is already under 48 ms).
@@ -25,7 +25,7 @@ GPU-first path to stable 30 FPS (sits alongside `PLAN_THOR_30FPS_V4.md`). Save p
 - **Phase 0:** ✅ Done (Run 103cd).
 - **Phase 1:** ✅ Done (1.3 `gpu_per_draw_timers=false` −4.8 ms bridge CP; 1.2 High Perf toggle checked, `sched_boost=0` stock baseline; 1.1 `playtest_154` loads at `4,003 d/f`, keeping bridge idle + manual boss playtests).
 - **Phase 2:** ✅ Done (Counter 2.3 `vs_tex_draws = 0.0/f` closed Phase 2.3 VS tfetch spec; Probe 2.2 trivial PS proved only `5.26 ms` of Main-RT PS shader cost remains vs `12.32 ms` VS + raster/MSAA fill).
-- **Phase 3 (active):** (3.0–3.1) ✅ Done (`run-103ch`, `docs/AUDIT_STEP3_1_RESOLVE_XFER.md`); (3.2) ✅ Done (`run-103ci`: Main RT `17.34 ms` = `~8.4 ms` VS + `5.2 ms` PS + `~3.7 ms` draw/state floor); **(3.3, next)** T-036 (`#757` conflict fix + instrumentation + fix, **D3c** approved); (3.4) targeted direct resolve on `07`/`08`/`12`/`17` (**D2** approved); (3.5) `xfer` `d2c`/`c2d` reduction; (3.6) Smart-fan combat+boss playtest; (3.7) **D4** (all combat).
+- **Phase 3 (active):** (3.0–3.1) ✅ Done (`run-103ch`); (3.2) ✅ Done (`run-103ci`: Main RT `17.34 ms` = `~8.4 ms` VS + `5.2 ms` PS + `~3.7 ms` floor); (3.3) 🟡 T-036 fix A/B verified (`run-103cj`: `unwatched=0 / stale_hits=0`, **−1.1 ms GPU**, **−1.2 ms CP**; awaiting manual-launcher playtest before defaulting on); **(3.4, next)** targeted direct resolve on `07`/`08`/`12`/`17` (**D2** approved); (3.5) `xfer` `d2c`/`c2d` reduction; (3.6) Smart-fan combat+boss playtest; (3.7) **D4** (all combat).
 - **Phase 4 (conditional on D4):** Profile `bind` (~9 ms) and/or `def_exec` (~7.7–8 ms) only if CP busy exceeds the D4 target (≤ 30 ms or ≤ 48 ms).
 - **Phases 5–6:** Even 30 FPS pacing (≥ 95% ≤ 34 ms), 20-min M3 validation, then post-30 FPS polish/progression.
 
