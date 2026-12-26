@@ -1,0 +1,116 @@
+diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
+index 44ff7d6..18403eb 100644
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -829,7 +829,7 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
+ CommandProcessor::~CommandProcessor() = default;
+ 
+ bool CommandProcessor::Initialize() {
+-  REXGPU_INFO("[port-build] build_tag=R103ch-resaudit date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103ci-probe-tvs date={} time={} up_telem={}", __DATE__,
+               __TIME__, PORT_UPLOAD_TELEMETRY);
+   // Initialize the gamma ramps to their default (linear) values - taken from
+   // what games set when starting with the sRGB (return value 1)
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index 7d1f3a2..ca20022 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -122,6 +122,11 @@ REXCVAR_DEFINE_BOOL(gpu_per_draw_timers, false, "GPU",
+                     "(pre/prim/tex/rt/pipe/bind/draw); off keeps frame-level pm4/busy")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
++REXCVAR_DEFINE_INT32(probe_ladder, 0, "GPU/Vulkan",
++                     "Step 3.2 PROBE (never ship) on main-RT guest draws: 0=off, "
++                     "1=empty scissor + <=3 verts/draw, 2=empty scissor + full verts")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
+ namespace rex::graphics {
+ char PortAbArmLabel();  // T-023, src/graphics/command_processor.cpp
+ bool PortAbSettle();    // T-023
+@@ -6059,11 +6064,22 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+     // T-016: guest draw landing in an open transfer pass.
+     if (in_render_pass_ && s_port_open_xfer_tag) PortXferGuestFor(s_port_open_xfer_tag).draws++;
+ 
++    // Step 3.2 PROBE (never ship): empty scissor (mode 1/2) and <=3 verts/draw (mode 1) on main RT.
++    uint32_t port_draw_count = primitive_processing_result.host_draw_vertex_count;
++    {
++      const int32_t mode = REXCVAR_GET(probe_ladder);
++      if (mode >= 1 && s_ss_open_main && in_render_pass_ && !s_port_open_xfer_tag) {
++        VkRect2D empty_scissor = {};
++        SetScissor(empty_scissor);
++        if (mode == 1 && port_draw_count > 3) port_draw_count = 3;
++      }
++    }
++
+     // Draw.
+     if (primitive_processing_result.index_buffer_type ==
+             PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
+         shader_32bit_index_dma) {
+-      deferred_command_buffer_.CmdVkDraw(primitive_processing_result.host_draw_vertex_count, 1, 0, 0);
++      deferred_command_buffer_.CmdVkDraw(port_draw_count, 1, 0, 0);
+     } else {
+       std::pair<VkBuffer, VkDeviceSize> index_buffer;
+       switch (primitive_processing_result.index_buffer_type) {
+@@ -6107,8 +6123,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+           s_ib_last_type = ib_type;
+         }
+       }
+-      deferred_command_buffer_.CmdVkDrawIndexed(primitive_processing_result.host_draw_vertex_count, 1,
+-                                                0, 0, 0);
++      deferred_command_buffer_.CmdVkDrawIndexed(port_draw_count, 1, 0, 0, 0);
+     }
+ 
+     if (in_render_pass_) ++s_ss_pass_draws;  // T-030
+diff --git a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
+index b590207..ea9b399 100644
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -66,6 +66,11 @@ REXCVAR_DEFINE_BOOL(vulkan_tessellation_wireframe, false, "GPU/Vulkan",
+                     "Render tessellation as wireframe")
+     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+ 
++REXCVAR_DEFINE_BOOL(probe_trivial_vs, false, "GPU/Vulkan",
++                    "Step 3.2 PROBE (never ship): build every non-tessellated, non-GS guest "
++                    "pipeline with a trivial vertex shader (set in toml before launch)")
++    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
++
+ REXCVAR_DEFINE_BOOL(vulkan_pipeline_cache_file, true, "GPU/Vulkan",
+                     "T-017: persist the driver's VkPipelineCache next to the pipeline storage "
+                     "(false = no driver cache, as before)");
+@@ -3474,6 +3479,36 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+     shader_stage_vertex.stage = VK_SHADER_STAGE_VERTEX_BIT;
+     shader_stage_vertex.module = creation_arguments.vertex_shader->shader_module();
+     assert_true(shader_stage_vertex.module != VK_NULL_HANDLE);
++    // Step 3.2 PROBE (never ship): trivial vertex shader for pipelines without a geometry shader.
++    if (REXCVAR_GET(probe_trivial_vs) && creation_arguments.geometry_shader == VK_NULL_HANDLE) {
++      static VkShaderModule s_trivial_vs = VK_NULL_HANDLE;
++      static bool s_trivial_vs_tried = false;
++      static uint64_t s_trivial_vs_used = 0;
++      if (!s_trivial_vs_tried) {
++        s_trivial_vs_tried = true;
++        std::string src = "#version 450\n";
++        for (int i = 0; i < 16; ++i) {
++          src += fmt::format("layout(location = {}) out vec4 o{};\n", i, i);
++        }
++        src += "void main() {\n";
++        for (int i = 0; i < 16; ++i) src += fmt::format("  o{} = vec4(0.0);\n", i);
++        src += "  gl_Position = vec4(0.0, 0.0, 0.0, 1.0);\n  gl_PointSize = 1.0;\n}\n";
++        std::vector<uint32_t> spirv;
++        std::string err;
++        if (command_processor_.CompileGlslToSpirv(VK_SHADER_STAGE_VERTEX_BIT, src, spirv, err)) {
++          s_trivial_vs = ui::vulkan::util::CreateShaderModule(
++              command_processor_.GetVulkanDevice(), spirv.data(), sizeof(uint32_t) * spirv.size());
++        }
++        REXGPU_WARN("[port-probe-tvs] trivial VS module={} err={}",
++                    s_trivial_vs != VK_NULL_HANDLE ? "ok" : "FAILED", err);
++      }
++      if (s_trivial_vs != VK_NULL_HANDLE) {
++        shader_stage_vertex.module = s_trivial_vs;
++        if ((++s_trivial_vs_used & 63) == 1) {
++          REXGPU_INFO("[port-probe-tvs] pipelines_with_trivial_vs={}", s_trivial_vs_used);
++        }
++      }
++    }
+     shader_stage_vertex.pName = "main";
+     shader_stage_vertex.pSpecializationInfo = nullptr;
+   }

@@ -107,6 +107,7 @@ Every run strictly adheres to:
 | **103cf** | Plan v5 Phase 1.1 (`playtest_154` save test) + Phase 2.2 (T-056 `[port-vs-tex-signs]` Counter 2.3, `R103cf-vstsigns`) | `toohuman_162` (`playtest_154` save, lid closed) + `toohuman_163` (bridge idle `4,305 d/f`, `perf_shader_draws_period_s=10`, SLOW `sched_boost=0`) | `playtest_154` loads at **`4,003 d/f`** (smaller than `playtest_119`'s 5,150 d/f). Bridge (`163`, 16 w): GPU **36.0 ms**, CP busy **21.3 ms**; **`vs_tex_draws = 0.0/f`, `vs_tex_fetches = 0.0/f`** across all 3,235 main-RT draws/f | Too Human checkpoints in calm corridors before heavy rooms; **0.0 VS texture fetches/f** across intro, attract, menu, and bridge | **Phase 2.3 (VS tfetch sign specialization) CLOSED (0 draws use VS tfetch).** Proceed to Probe 2.2 |
 | **103cg** | Plan v5 Phase 2.1 (**Probe 2.2**, T-057 `probe_trivial_ps`, reverted; patch archived) | `toohuman_164` (`R103cg-probe-tps`, `probe_trivial_ps=true`, bridge idle `4,305 d/f`, 16 w, SLOW `sched_boost=0`, `gmhz=680`) | Total GPU **36.0 → 26.0 ms (−10.0 ms)** (`p50/p90 = 32.9/33.9 ms`): **Main RT `17.58 → 12.32 ms` (−5.26 ms)**, post-RPs `2.52 → 1.24 ms` (−1.28 ms), `tex` reload `2.04 → 0.16 ms` (−1.88 ms); `dump+cpy+xfer` unchanged (`11.70 → 11.65 ms`) | Entire remaining Main-RT PS shader ALU + texture sampling after T-050/T-052 is only **5.26 ms**; remaining 12.32 ms is VS + raster/depth/MSAA fill | **Phase 2 complete; probe reverted cleanly.** Render-target copying (`11.4–12.6 ms`) is >2× larger than all remaining Main-RT PS shader cost → proceed to **Phase 3.1** (read-only resolve audit) |
 | **103ch** | Plan v5 Step 3.0 (`thor_bench.sh` auto-backup, `thor_log.py` session check) + Step 3.1 (T-058 `perf_res_classify_period_s`, `R103ch-resaudit`) | `toohuman_165` (bridge idle `4,305 d/f`, `perf_res_classify_period_s=10`, 17 w, SLOW `sched_boost=0`, `gmhz=680`) | GPU **36.0 ms**, CP busy **20.2 ms**, p50/p90 **33.5/49.7 ms**. Captured bridge 19-resolve table (`sample #111`): resolves `07`/`08`/`12`/`17` (`1280x720 1X` at `0x1E9A8000`) = **18.4 MB (46.8% of reloaded bytes)**; `04`–`06` confirmed 2nd-tile halves of `01`–`03` | Combined resolve + `xfer` audit written to `docs/AUDIT_STEP3_1_RESOLVE_XFER.md`: **~1.7 ms** direct-resolve reload target (`07`/`08`/`12`/`17`) + **~1.5–2.5 ms** cross-aspect `d2c`/`c2d` `xfer` target (Hypotheses) | **Step 3.0 & Step 3.1 complete (Conditional Go for D2).** Next: **Step 3.2** (2-launch trivial VS probe, **D3b**) and **Step 3.3** (T-036, **D3c**) |
+| **103ci** | Plan v5 Step 3.2 (**Probe**, T-059 `probe_trivial_vs` + `probe_ladder=0,1,2`, reverted; patch archived) | `toohuman_166` (real VS) + `toohuman_167` (trivial VS); bridge idle `4,305 d/f`, SLOW `sched_boost=0` | Real VS (`680 MHz`): Arm 0 Main RT **17.34 ms**, Arm 2 (0 px, full verts) **12.17 ms**, Arm 1 (0 px, ≤3 verts) **9.36 ms**. Trivial VS (downclocked `475/550 MHz`): Arm 1 `4.09 ms` (**2.86 ms @ 680**), Arm 2 `4.64 ms` (**3.75 ms @ 680**) | **Total fragment cost = 5.17 ms** (matches Probe 2.2's 5.26 ms PS shader cost → raster/MSAA fill ≈ 0–1 ms on bridge!); **Translated VS still costs ~8.4 ms @ 680** (`~6.5 ms` per-draw + `~1.9 ms` per-vertex) | **Step 3.2 complete; probe reverted.** Resolution/MSAA cuts won't touch the ~8.4 ms bridge VS cost; proceed to **Step 3.3 (T-036)** |
 
 ## Detailed Run Reports
 
@@ -2413,6 +2414,23 @@ Every run strictly adheres to:
   - Real `xfer` (`4.75 ms` bridge / `6.24 ms` boss) contains ~1.5–2.5 ms of cross-aspect `d2c`/`c2d` transfers (`0x07042E0 ↔ 0x0C84000`, `0x060D000 → 0x0D04000`, etc.).
 - **Result:** Full Go/No-Go audit written to `docs/AUDIT_STEP3_1_RESOLVE_XFER.md`.
 - **Verdict:** **Steps 3.0 & 3.1 complete — Conditional Go for Step 3.4 (D2) on resolves `07`/`08`/`12`/`17` (~1.7 ms Hypothesis) and Go for Step 3.5 (`xfer`, ~1.5–2.5 ms Hypothesis).** Next per Plan v5: **Step 3.2** (2-launch trivial VS probe, **D3b**) and **Step 3.3** (T-036, **D3c**).
+
+### Run 103ci: Plan v5 Step 3.2 — 2-Launch Trivial VS Probe With Ladder (`R103ci-probe-tvs`, Reverted)
+- **Context:** User-approved (**D3b**) speed-of-light probe (never shipped; patch archived at `docs/history/probes/T-059_probe_trivial_vs_v2.patch`, SDK reverted cleanly to `3ef2f84`). Ran two launches (`probe_trivial_vs = false` and `true`) each cycling `--ab "probe_ladder=0,1,2"` (`0` = normal, `1` = empty scissor + ≤3 verts/draw, `2` = empty scissor + full 2.1M verts/f) on bridge idle (`4,305 d/f`, SLOW `sched_boost=0`).
+- **Hypothesis:** Splits the remaining `12.32 ms` non-PS Main-RT cost (after Probe 2.2) into translated VS vs. raster/depth/MSAA fill.
+- **Measurement (`toohuman_166.log` real VS + `toohuman_167.log` trivial VS, settle=1 dropped):**
+  | Launch | Arm | #w | Total GPU | Main RT (`0x0C84000`) | `gmhz` | Main RT @ 680 MHz |
+  |---|---|---|---|---|---|---|
+  | **Real VS (`166`)** | 0 (normal) | 6 | 35.80 ms | **17.34 ms** | 680 MHz | **17.34 ms** |
+  | **Real VS (`166`)** | 2 (0 px, full verts) | 9 | 29.50 ms | **12.17 ms** | 680 MHz | **12.17 ms** |
+  | **Real VS (`166`)** | 1 (0 px, ≤3 verts) | 9 | 26.60 ms | **9.36 ms** | 680 MHz | **9.36 ms** |
+  | **Trivial VS (`167`)** | 2 (0 px, full verts) | 8 | 23.60 ms | 4.64 ms | 550 MHz | **3.75 ms** |
+  | **Trivial VS (`167`)** | 1 (0 px, ≤3 verts) | 9 | 22.50 ms | 4.09 ms | 475 MHz | **2.86 ms** |
+- **Result:**
+  - **Total fragment cost** (Real Arm 0 `17.34` − Real Arm 2 `12.17`) = **`5.17 ms`**, matching Probe 2.2's `5.26 ms` PS shader cost — **pure raster/MSAA fill on the bridge is ~0–1 ms**.
+  - **Translated VS total** (Real Arm 2 `12.17` − Trivial Arm 2 `3.75 @ 680`) = **`~8.4 ms`** (`~6.5 ms` per-draw VS overhead + `~1.9 ms` per-vertex work above 3 verts/draw).
+  - **Fixed draw/state/vertex-fetch floor** (Trivial Arm 2) = **`~3.75 ms`** @ 680 MHz.
+- **Verdict:** **Step 3.2 complete; probe reverted.** Translated VS (~8.4 ms bridge, scaling with draws/f in combat/boss) is still the single largest component of Main RT, whereas pure raster/MSAA fill is negligible on the bridge. Proceed to **Step 3.3 (T-036)** (`#757` conflict fix + instrumentation).
 
 ## Audit 2026-11-02: Re-verification of Runs 067–093
 
