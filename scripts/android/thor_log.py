@@ -73,10 +73,11 @@ def write_summary(path, rows):
 
 # Session-drift check (Run 103z-2): slow device sessions burn more process CPU on the same
 # screens. Thresholds from 7 sessions (Runs 103v-103z-2), so a Hypothesis, not a rule.
+# Note (2026-12-26 audit): removed idle cp_idle check because faster CP code (#757/#763/T-055)
+# increases cp_idle naturally; judge FAST/SLOW by menu/attract proc_cpu and sched_boost.
 SESSION_CHECKS = (  # (label, draws/f lo, hi, value, fast max, slow min)
     ("menu (2 d/f) proc_cpu", 1, 3, "proc", 132, 138),
     ("attract (~1,930 d/f) proc_cpu", 1880, 1990, "proc", 158, 164),
-    ("idle (4,305 d/f) cp_idle ms", 4300, 4310, "cp_idle", 12, 15),
 )
 
 

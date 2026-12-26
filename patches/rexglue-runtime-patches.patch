@@ -1519,7 +1519,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..e0a8301 100644
+index a744375..44ff7d6 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -2284,7 +2284,7 @@ index a744375..e0a8301 100644
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103cf-vstsigns date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103ch-resaudit date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
@@ -10054,10 +10054,15 @@ index cdbedae..1b0cbd8 100644
      DeferredCommandBuffer& command_buffer = command_processor_.deferred_command_buffer();
  
 diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
-index 0298f06..3486dea 100644
+index 0298f06..082240c 100644
 --- a/src/graphics/vulkan/render_target_cache.cpp
 +++ b/src/graphics/vulkan/render_target_cache.cpp
-@@ -15,6 +15,8 @@
+@@ -11,10 +11,13 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <chrono>
+ #include <cstddef>
  #include <cstdint>
  #include <cstring>
  #include <memory>
@@ -10066,7 +10071,7 @@ index 0298f06..3486dea 100644
  #include <tuple>
  #include <utility>
  #include <vector>
-@@ -32,6 +34,9 @@
+@@ -32,6 +35,9 @@
  #include <rex/graphics/vulkan/command_processor.h>
  #include <rex/graphics/vulkan/deferred_command_buffer.h>
  #include <rex/graphics/vulkan/render_target_cache.h>
@@ -10076,10 +10081,15 @@ index 0298f06..3486dea 100644
  #include <rex/graphics/xenos.h>
  #include <rex/logging.h>
  #include <rex/math.h>
-@@ -62,6 +67,335 @@ REXCVAR_DEFINE_STRING(render_target_path_vulkan, "", "GPU/Vulkan",
+@@ -62,6 +68,363 @@ REXCVAR_DEFINE_STRING(render_target_path_vulkan, "", "GPU/Vulkan",
  //     "always FB because the FSI path is much slower now).",
  //     "GPU");
  
++REXCVAR_DEFINE_INT32(perf_res_classify_period_s, 0, "GPU/Vulkan",
++                     "T-058 (Plan v5 Step 3.1): print [port-res-classify] resolve classification "
++                     "report every N seconds for frames with >= 10 resolves (0 = legacy intro-only)")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
 +namespace rex::graphics {
 +extern std::atomic<uint64_t> g_port_perf_direct_res_success;
 +extern std::atomic<uint64_t> g_port_perf_direct_res_fallback;
@@ -10123,6 +10133,9 @@ index 0298f06..3486dea 100644
 +static uint32_t s_heavy_frame_count = 0;
 +static bool s_classification_active = false;
 +static uint32_t s_captured_frame_idx = 0;
++static uint32_t s_res_classify_wait = 0;
++static uint32_t s_res_classify_sample = 100;
++static std::chrono::steady_clock::time_point s_res_classify_next{};
 +
 +void RecordResolveClassification(uint32_t raw_dest_base, uint32_t dest_base,
 +                                 uint32_t extent_start, uint32_t extent_length,
@@ -10267,6 +10280,26 @@ index 0298f06..3486dea 100644
 +void NotifyResolveFrameEnd() {
 +  std::lock_guard<std::mutex> lock(s_res_tracker_mutex);
 +  size_t count = s_frame_resolves.size();
++  const int32_t period_s = REXCVAR_GET(perf_res_classify_period_s);
++  if (period_s > 0) {
++    if (s_classification_active) {
++      if (s_res_classify_wait > 0 && --s_res_classify_wait == 0) {
++        PrintClassificationReport(s_captured_resolves, s_captured_frame_idx);
++        s_classification_active = false;
++      }
++    } else if (count >= 10) {
++      const auto now = std::chrono::steady_clock::now();
++      if (now >= s_res_classify_next) {
++        s_captured_resolves = s_frame_resolves;
++        s_classification_active = true;
++        s_captured_frame_idx = ++s_res_classify_sample;
++        s_res_classify_wait = 5;
++        s_res_classify_next = now + std::chrono::seconds(period_s);
++      }
++    }
++    s_frame_resolves.clear();
++    return;
++  }
 +  if (count >= 20) {
 +    ++s_heavy_frame_count;
 +
@@ -10412,7 +10445,7 @@ index 0298f06..3486dea 100644
  namespace rex::graphics::vulkan {
  
  // Generated with `xb buildshaders`.
-@@ -1145,6 +1479,40 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+@@ -1145,6 +1508,40 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
      return true;
    }
  
@@ -10453,7 +10486,7 @@ index 0298f06..3486dea 100644
    const ui::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
    const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
    const VkDevice device = vulkan_device->device();
-@@ -1166,11 +1534,13 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+@@ -1166,11 +1563,13 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
        if (GetPath() == Path::kHostRenderTargets) {
          if (REXCVAR_GET(direct_host_resolve)) {
            direct_resolved =
@@ -10468,7 +10501,7 @@ index 0298f06..3486dea 100644
            }
          }
          if (!direct_resolved) {
-@@ -1188,109 +1558,125 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+@@ -1188,109 +1587,125 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
          }
        }
  
@@ -10694,7 +10727,7 @@ index 0298f06..3486dea 100644
          }
        }
      }
-@@ -1341,7 +1727,12 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+@@ -1341,7 +1756,12 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
            command_buffer.CmdVkPushConstants(resolve_fsi_clear_pipeline_layout_,
                                              VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                              sizeof(depth_clear_constants), &depth_clear_constants);
@@ -10708,7 +10741,7 @@ index 0298f06..3486dea 100644
            command_buffer.CmdVkDispatch(clear_group_count.first, clear_group_count.second, 1);
          }
          if (clear_color) {
-@@ -1361,7 +1752,12 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
+@@ -1361,7 +1781,12 @@ bool VulkanRenderTargetCache::Resolve(const memory::Memory& memory,
                  resolve_fsi_clear_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                  sizeof(color_clear_constants), &color_clear_constants);
            }
@@ -10722,7 +10755,7 @@ index 0298f06..3486dea 100644
            command_buffer.CmdVkDispatch(clear_group_count.first, clear_group_count.second, 1);
          }
          MarkEdramBufferModified();
-@@ -1465,6 +1861,19 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
+@@ -1465,6 +1890,19 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
        std::memcpy(last_update_framebuffer_attachments_, depth_and_color_render_targets,
                    sizeof(last_update_framebuffer_attachments_));
        last_update_framebuffer_ = framebuffer;
@@ -10742,7 +10775,7 @@ index 0298f06..3486dea 100644
  
        // Transition the used render targets.
        for (uint32_t i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
-@@ -1478,6 +1887,11 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
+@@ -1478,6 +1916,11 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
          VkImageLayout rt_new_layout;
          VulkanRenderTarget::GetDrawUsage(i == 0, &rt_dst_stage_mask, &rt_dst_access_mask,
                                           &rt_new_layout);
@@ -10754,7 +10787,7 @@ index 0298f06..3486dea 100644
          command_processor_.PushImageMemoryBarrier(
              vulkan_rt.image(),
              ui::vulkan::util::InitializeSubresourceRange(
-@@ -1880,7 +2294,8 @@ RenderTargetCache::RenderTarget* VulkanRenderTargetCache::CreateRenderTarget(Ren
+@@ -1880,7 +2323,8 @@ RenderTargetCache::RenderTarget* VulkanRenderTargetCache::CreateRenderTarget(Ren
      image_create_info.samples = VkSampleCountFlagBits(uint32_t(1) << uint32_t(key.msaa_samples));
    }
    image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -10764,7 +10797,7 @@ index 0298f06..3486dea 100644
    image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
    image_create_info.queueFamilyIndexCount = 0;
    image_create_info.pQueueFamilyIndices = nullptr;
-@@ -4648,7 +5063,12 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -4648,7 +5092,12 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
              host_depth_store_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
              uint32_t(offsetof(HostDepthStoreConstants, rectangle)),
              sizeof(host_depth_store_rectangle_constant), &host_depth_store_rectangle_constant);
@@ -10778,7 +10811,7 @@ index 0298f06..3486dea 100644
          command_buffer.CmdVkDispatch(group_count_x, group_count_y, 1);
          MarkEdramBufferModified();
        }
-@@ -4964,6 +5384,29 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -4964,6 +5413,29 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
  
        // Perform the transfers for the render target.
  
@@ -10808,7 +10841,7 @@ index 0298f06..3486dea 100644
        command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
            transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth);
  
-@@ -5270,13 +5713,21 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -5270,13 +5742,21 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
                                                        transfer_stencil_bit);
              }
              command_buffer.CmdVkDraw(transfer_vertex_count, 1, 0, 0);
@@ -10830,7 +10863,7 @@ index 0298f06..3486dea 100644
        command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
            transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth);
        VkClearAttachment resolve_clear_attachment;
-@@ -5971,52 +6422,18 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
+@@ -5971,52 +6451,18 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
    return pipeline;
  }
  
@@ -10893,7 +10926,7 @@ index 0298f06..3486dea 100644
  }
  
  bool VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base, uint32_t dump_row_length_used,
-@@ -6135,7 +6552,12 @@ bool VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base, uint32_t dum
+@@ -6135,7 +6581,12 @@ bool VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base, uint32_t dum
                                            sizeof(uint32_t) * kDumpPushConstantOffsets,
                                            sizeof(last_offsets), &last_offsets);
        }
@@ -10907,7 +10940,7 @@ index 0298f06..3486dea 100644
        command_buffer.CmdVkDispatch(
            (draw_resolution_scale_x() *
                 (xenos::kEdramTileWidthSamples >> uint32_t(rt_key.Is64bpp())) *
-@@ -6152,4 +6574,20 @@ bool VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base, uint32_t dum
+@@ -6152,4 +6603,20 @@ bool VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base, uint32_t dum
    return all_pipelines_available;
  }
  

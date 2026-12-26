@@ -73,8 +73,20 @@ dev_time() { adb shell date +%T | tr -d '\r'; }
 (cd "$SAVE_BACKUP" && find . -type f | sort | xargs md5 -r) | awk '{print $1}' > "$TMP/save_ref"
 (cd "$DEFAULT_SAVE" && find . -type f | sort | xargs md5 -r) | awk '{print $1}' > "$TMP/save_default_ref"
 save_ok() { adb shell "cd $DEV_USER/B13EBABEBABEBABE && find . -type f | sort | xargs md5sum" | awk '{print $1}' | diff -q - "${1:-$TMP/save_ref}" >/dev/null; }
-push_save() { adb shell "rm -rf $DEV_USER/B13EBABEBABEBABE" && adb push "$1" "$DEV_USER/" >/dev/null; }
-restore_save() { push_save "$DEFAULT_SAVE" && save_ok "$TMP/save_default_ref" && log "save restored (md5 ok)" || log "SAVE RESTORE FAILED"; }
+backup_device_save() {
+  # Auto-backup if device save differs from both the run save and the default bridge save.
+  if ! save_ok "$TMP/save_ref" && ! save_ok "$TMP/save_default_ref"; then
+    local bdir="docs/history/save_backups/$(date +%Y-%m-%d_%H%M%S)_thor_auto_backup"
+    mkdir -p "$bdir"
+    if adb pull "$DEV_USER/B13EBABEBABEBABE" "$bdir/" >/dev/null 2>&1; then
+      log "auto-backed up modified device save -> $bdir"
+    else
+      log "WARNING: failed to auto-backup modified device save to $bdir"
+    fi
+  fi
+}
+push_save() { backup_device_save; adb shell "rm -rf $DEV_USER/B13EBABEBABEBABE" && adb push "$1" "$DEV_USER/" >/dev/null; }
+restore_save() { adb shell "rm -rf $DEV_USER/B13EBABEBABEBABE" && adb push "$DEFAULT_SAVE" "$DEV_USER/" >/dev/null && save_ok "$TMP/save_default_ref" && log "save restored (md5 ok)" || log "SAVE RESTORE FAILED"; }
 TOML_BACKUP=""
 restore_toml() {
   if [ -n "$TOML_BACKUP" ]; then
