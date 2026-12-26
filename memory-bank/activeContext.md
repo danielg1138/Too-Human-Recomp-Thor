@@ -1,15 +1,15 @@
 # Active Context (update after every run)
 
 **As of:** 2026-12-26. Synced to [PLAN_THOR_30FPS_V5.md](docs/PLAN_THOR_30FPS_V5.md) after [AUDIT_2026_12_23.md](docs/AUDIT_2026_12_23.md). Old run-by-run notes are in `RUN_LOG.md` and git history.
-**Last completed runs:** Run 103bx (`H-CAP1` → keep ClusterTune cap), Run 103by (T-051 `.xpso` OOM fix, ~9 GB RAM saved), Run 103bz–103cb (T-052 `vulkan_spirv_fast_mul` default on), Run 103cc (T-053 `#757` + T-054 `#763` isolated A/Bs), **Run 103cd** (Phase 0.2–0.3 combined `R103cc-cp-fast-on` smoke check `toohuman_159` + combat/boss/Cyberspace playtest `toohuman_160.1`/`160`: visually clean **D1**, bridge CP busy `25.4 ms`, boss CP busy `41.1–41.8 ms` **−10.5 ms** vs `154`, boss p50 `66.3 → 50.1 ms`, post-boss p50 `49.7 → 33.7 ms`).
-**Deployed APK on Thor:** `R103cc-cp-fast-on` (`#757` + `#763` + T-052 + T-051 + T-050 + T-044 all default on; T-031 off; persisted `VkPipelineCache`; separate present queue; VFS listing cache) — **verified and locked in (Run 103cd)**.
+**Last completed runs:** Run 103cd (Phase 0.2–0.3 combined `R103cc-cp-fast-on` smoke `toohuman_159` + multi-area playtest `toohuman_160.1`/`160`: visually clean **D1**, boss CP busy `41.1 ms` **−10.5 ms**), **Run 103ce** (Phase 1.3 T-055 `gpu_per_draw_timers` A/B `toohuman_161`: **−4.8 ms CP busy** on bridge `24.8 → 20.0 ms`, `1.11 µs/draw`, extrapolates to ~−9 ms in boss → defaulted `false` in `R103ce-drawtimers-off`).
+**Deployed APK on Thor:** `R103ce-drawtimers-off` (`gpu_per_draw_timers=false` default + `#757` + `#763` + T-052 + T-051 + T-050 + T-044 all default on).
 
 ## Where we are (2026-12-26, SLOW `sched_boost = 0`, `gmhz = 680`)
 - **Targets (Plan v5):** Stable 30 FPS requires **GPU ≤ ~32 ms** and **CP busy ≤ ~30 ms** (≥ 95% frames ≤ 34 ms). A 20 FPS boss fallback requires **GPU ≤ ~48 ms** and **CP busy ≤ ~48 ms** (boss CP `41.1 ms` is already under 48 ms).
 - **Measured scenes (`R103cc-cp-fast-on`, Run 103cd `toohuman_159` & `160.1`/`160`):**
   - Cyberspace (`1,733 d/f`, 61w): GPU **27.2 ms**, CP busy **15.6 ms**, p50/p90 **32.7/33.9 ms** (locked 30 FPS).
   - Interior (`3,516 d/f`, 53w): GPU **33.5 ms**, CP busy **24.4 ms**, p50/p90 **33.4/34.2 ms**.
-  - Bridge idle (`4,305 d/f`, `159`, 26w): GPU **36.4 ms**, CP busy **25.4 ms**, p50/p90 **33.6/50.1 ms**.
+  - Bridge idle (`4,305 d/f`, `161` `gpu_per_draw_timers=false`): GPU **35.8 ms**, CP busy **20.0 ms** (down from 29.9 pre-`#757`/`#763`!), p50/p90 **33.5/50.0 ms**.
   - Post-boss (`5,163 d/f`, 96w): GPU **36.1 ms**, CP busy **29.2 ms**, p50/p90 **33.7/50.3 ms**.
   - Heavy combat (`7,552 d/f`, 26w): GPU **41.7 ms**, CP busy **34.8 ms**, p50/p90 **50.0/50.5 ms**.
   - Boss arena (`8,085 / 8,201 d/f`, 56w/17w): GPU **49.9 / 49.0 ms**, CP busy **41.1 / 41.8 ms**, p50/p90 **50.1/50.8 ms**.
@@ -23,7 +23,7 @@
 ## Current plan: `docs/PLAN_THOR_30FPS_V5.md` (2026-12-23)
 GPU-first path to stable 30 FPS (sits alongside `PLAN_THOR_30FPS_V4.md`). Save point `snapshot-pre-v4` tagged in both repos + APFS clone `~/Snapshots/too-human-2026-12-20-pre-v4`.
 - **Phase 0:** ✅ Done (Run 103cd).
-- **Phase 1 (current):** Measurement hygiene — (1.1) test `2026-12-20_thor_playtest_154` for a repeatable ~8,000+ d/f route, (1.2) `sched_boost` note (Thor High Performance `performance_mode=2` already tested: kept `sched_boost=0` / `3/0`), (1.3) separate `gpu_per_draw_timers` cvar to measure the `7.2 ms` unaccounted boss `issue` gap.
+- **Phase 1 (in progress):** (1.3) ✅ Done (Run 103ce: `gpu_per_draw_timers=false` saves **−4.8 ms** bridge CP busy, ~−9 ms projected in boss); (1.2) High Performance toggle checked (stays `sched_boost=0`, stock state accepted as baseline); (1.1) test `2026-12-20_thor_playtest_154` for a repeatable ~8,000+ d/f route.
 - **Phase 2:** Cheap shader checks & low-risk VS win — Probe 2.2 trivial PS (**D3**), Counter 2.3 VS texture-fetch signs, conditional VS `9C5C` tfetch specialization (~0.5–1.5 ms, T-050 pattern).
 - **Phase 3:** Render-target copying & boss reality check — read-only resolve audit → targeted 1–2 resolve prototype (~2–3 ms, **D2**, flip `direct_host_resolve` default `false` first) → non-guest-depth `xfer` reduction (~1.5–3 ms) → Boss decision (**D4**: visual trade-offs for 30 FPS vs. 20 FPS floor ≤ 48 ms).
 - **Phase 4 (conditional on D4):** Profile `bind` (~9 ms) and/or `def_exec` (~7.7–8 ms) only if CP busy exceeds the D4 target (≤ 30 ms or ≤ 48 ms).
