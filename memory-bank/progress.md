@@ -6,8 +6,8 @@
 | M0–M1 measurement & attribution | ✅ Done (`M0-telemetry-v2`, Run 102–103) |
 | Run 103 CPU/present/VFS/pcache fixes | ✅ Done (T-004, T-006, T-010, T-013, T-017) |
 | Shader & GPU wins (T-044, T-050, T-051, T-052) | ✅ Done (default on; bridge GPU 47.9 → 36.1 ms, ~9 GB RAM saved) |
-| CP surgical ports (T-053 `#757`, T-054 `#763`) | 🟡 Default on in `R103cc-cp-fast-on`; combined smoke check & boss playtest pending (Plan v5 Phase 0.2–0.3) |
-| Plan v5 Phase 1 (measurement hygiene: heavy save, `sched_boost`, per-draw timer overhead) | Pending Phase 0 |
+| CP surgical ports (T-053 `#757`, T-054 `#763`) | ✅ Done (`R103cc-cp-fast-on` verified in Run 103cd: bridge CP 25.4 ms, boss CP 41.1 ms −10.5 ms, visually clean) |
+| Plan v5 Phase 1 (measurement hygiene: heavy save, `sched_boost`, per-draw timer overhead) | **Current focus** |
 | Plan v5 Phase 2 (Probe 2.2 trivial PS, Counter 2.3 VS tfetch signs, conditional VS `9C5C` spec) | Pending Phase 1 |
 | Plan v5 Phase 3 (RT copy: targeted direct resolve, non-guest-depth `xfer`, boss D4 decision) | Pending Phase 2 |
 | Plan v5 Phase 4 (conditional CP: `bind` split, `def_exec` offload) | Conditional on D4 |
@@ -96,4 +96,5 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | Run 103bx | `H-CAP1` ClusterTune ON vs. OFF on `playtest_119` (~5,150 d/f): −4.3 ms CP busy at +8–14 °C (max 87.6 °C) → keep cap on | `run-103by` |
 | T-051 | Skip eager `.xpso` startup pipeline pre-creation (`vulkan_skip_xpso_startup_prewarm`, default on, `R103by-skipxpso`): recovered ~9 GB driver/kgsl RAM | SDK `692a99a`, `run-103by` |
 | T-052 | VS+PS fast multiply + native `OpDot` (`vulkan_spirv_fast_mul`, default on since `R103cb-fastmul-on`): −5.8 ms bridge GPU (Probe 2.1), 327/327 `spirv-val`, 12-min playtest visually clean (Runs 103bz–103cb) | SDK `64212d7`/`185800f`, `run-103cb` |
-| T-053 / T-054 | Upstream `#757` (`shm_request_lockfree`, −3.4 ms bridge CP) + `#763` (`cp_type0_bulk`, −2.0 ms bridge CP), default on in `R103cc-cp-fast-on`; combined smoke check & boss playtest pending (Plan v5 Phase 0.2–0.3) | SDK `2f821f9`, `run-103cc` |
+| T-053 / T-054 | Upstream `#757` (`shm_request_lockfree`, −3.4 ms bridge CP) + `#763` (`cp_type0_bulk`, −2.0 ms bridge CP), default on in `R103cc-cp-fast-on` | SDK `2f821f9`, `run-103cc` |
+| Run 103cd | Combined `R103cc-cp-fast-on` smoke check (`toohuman_159`) + combat/boss/Cyberspace playtest (`toohuman_160.1`/`160`): boss CP busy 51.6 → 41.1 ms (−10.5 ms), boss p50 66.3 → 50.1 ms, GPU confirmed #1 bottleneck everywhere, visually clean (D1) | `run-103cd` (both repos) |
