@@ -1,18 +1,17 @@
 # Progress
 
-## Plan status (`docs/PLAN_THOR_30FPS_V2.md`; current plan: `docs/PLAN_THOR_30FPS_V3.md`, 2026-12-20)
+## Plan status (current plan: `docs/PLAN_THOR_30FPS_V5.md`, 2026-12-23; supersedes V2/V3/V4)
 | Phase | Status |
 |---|---|
-| M0 measurement foundation (histogram, spike log, GPU validation, per-pass timing, system sampler) | ✅ Done (Run 102 build `M0-telemetry-v2`) |
-| M1 attribution | ✅ Done, re-audited 2026-11-09 |
-| Run 103 instrumentation | 🟡 (a) done: CP split + presenter timers (Run 103a, `run-103`), paint-path timers located H-PR1 (Run 103a-3, `run-103a3`); (e) answered; H-PR1 fixed by T-004 (Run 103p, `run-103p`); H-PR2 confirmed by T-005 (Run 103q, `run-103q`) and fixed by T-006 (Run 103r, `run-103r`); H-PC1/H-PC1b rejected and (b) done by T-007 (Run 103s, `run-103s`); (c) done by T-008 (Run 103t): H-UP1 confirmed; lock holder found by T-009 (Run 103u, `run-103u`): VFS missing-file lookups; H-VFS1 fixed by T-010 (Run 103v, `run-103v`); per-call counters compiled out by T-011 (Run 103w, `run-103w`, clean baseline); H-PC1c measured by T-012 (Run 103x, `run-103x`): c-c holds, H-PC1d (telemetry window on the CP thread) found; H-PC1d confirmed by T-013 (Run 103y, `run-103y`, same-build A/B); H-SD1 partly supported by T-014 (Run 103z, `run-103z`); drift confirmed as device state, fixed by a reboot (Run 103z-2, `run-103z2`); (d) `xfer` breakdown done by T-015 (Run 103aa, `run-103aa`); H-XF1 confirmed by T-016 (Run 103ab, `run-103ab`): real `xfer` 4.9 ms; next: session drift (+2.5 ms CP busy), attract unevenness, (d) |
-| 104 CP cost reduction (only if CP busy >30 ms) | Pending 103 |
-| 105 `xfer` reduction | Pending 103 |
-| 106 render-pass splits (coalescing A/B, then top forced-end call site) | Mostly answered: splits ~1 ms (T-031, Run 103ar); geometry pass is per-draw VS cost (Runs 103ak–103bi) |
-| 107 spike fix (spread uploads, cache converted indices; ~~persist `VkPipelineCache`~~ done in Run 103ac) | Pending 103(c) |
-| SPIR-V translator cost (VS ~10 ms, PS untested) | **Current focus** (plan in `activeContext.md`) |
-| 108+ visual trade-offs (separate runs) | After 104–107 |
-| M3 20-minute validation | Last |
+| M0–M1 measurement & attribution | ✅ Done (`M0-telemetry-v2`, Run 102–103) |
+| Run 103 CPU/present/VFS/pcache fixes | ✅ Done (T-004, T-006, T-010, T-013, T-017) |
+| Shader & GPU wins (T-044, T-050, T-051, T-052) | ✅ Done (default on; bridge GPU 47.9 → 36.1 ms, ~9 GB RAM saved) |
+| CP surgical ports (T-053 `#757`, T-054 `#763`) | 🟡 Default on in `R103cc-cp-fast-on`; combined smoke check & boss playtest pending (Plan v5 Phase 0.2–0.3) |
+| Plan v5 Phase 1 (measurement hygiene: heavy save, `sched_boost`, per-draw timer overhead) | Pending Phase 0 |
+| Plan v5 Phase 2 (Probe 2.2 trivial PS, Counter 2.3 VS tfetch signs, conditional VS `9C5C` spec) | Pending Phase 1 |
+| Plan v5 Phase 3 (RT copy: targeted direct resolve, non-guest-depth `xfer`, boss D4 decision) | Pending Phase 2 |
+| Plan v5 Phase 4 (conditional CP: `bind` split, `def_exec` offload) | Conditional on D4 |
+| Plan v5 Phase 5–6 (30 FPS pacing, 20-min M3 validation, post-30 FPS polish) | Last |
 
 ## What works (confirmed)
 - Mac: boot, audio, cutscenes, 3D gameplay, menus without flicker.
@@ -93,3 +92,8 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-047 | Driver IR dump (cvar `vulkan_pipeline_ir_dump`), tag `R103bq-psoir`; Run 103bq: driver returns no IR; SPIR-V: tfetch ~36 %, mul checks ~15 % of top PS | SDK (this commit), `run-103bq` |
 | T-048 | **Probe** tfetch without sign handling (reverted, patch archived), tag `R103br-probe-tfetch`; Run 103br: −4.5 ms GPU, p50 34 ms | `run-103br` |
 | T-049 | Texture sign counter (`[port-tex-signs*]`) + option C cvar `vulkan_spirv_tfetch_allow_flatten` (no effect), tag `R103bs-tsigns`; Run 103bs: unsigned + gamma only, 1 combo per PS | SDK (this commit), `run-103bs` |
+| T-050 | PS texture-fetch sign specialization (`vulkan_spirv_tfetch_specialize`, default on since `R103bw-tfspec-on`): −3.0/−3.1 ms bridge GPU, 0 sign mismatches, playtest visually clean (Runs 103bt–103bw) | SDK `fe4ce56`, `run-103bw` |
+| Run 103bx | `H-CAP1` ClusterTune ON vs. OFF on `playtest_119` (~5,150 d/f): −4.3 ms CP busy at +8–14 °C (max 87.6 °C) → keep cap on | `run-103by` |
+| T-051 | Skip eager `.xpso` startup pipeline pre-creation (`vulkan_skip_xpso_startup_prewarm`, default on, `R103by-skipxpso`): recovered ~9 GB driver/kgsl RAM | SDK `692a99a`, `run-103by` |
+| T-052 | VS+PS fast multiply + native `OpDot` (`vulkan_spirv_fast_mul`, default on since `R103cb-fastmul-on`): −5.8 ms bridge GPU (Probe 2.1), 327/327 `spirv-val`, 12-min playtest visually clean (Runs 103bz–103cb) | SDK `64212d7`/`185800f`, `run-103cb` |
+| T-053 / T-054 | Upstream `#757` (`shm_request_lockfree`, −3.4 ms bridge CP) + `#763` (`cp_type0_bulk`, −2.0 ms bridge CP), default on in `R103cc-cp-fast-on`; combined smoke check & boss playtest pending (Plan v5 Phase 0.2–0.3) | SDK `2f821f9`, `run-103cc` |
