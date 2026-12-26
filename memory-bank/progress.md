@@ -7,9 +7,9 @@
 | Run 103 CPU/present/VFS/pcache fixes | ✅ Done (T-004, T-006, T-010, T-013, T-017) |
 | Shader & GPU wins (T-044, T-050, T-051, T-052) | ✅ Done (default on; bridge GPU 47.9 → 36.1 ms, ~9 GB RAM saved) |
 | CP surgical ports (T-053 `#757`, T-054 `#763`) | ✅ Done (`R103cc-cp-fast-on` verified in Run 103cd: bridge CP 25.4 ms, boss CP 41.1 ms −10.5 ms, visually clean) |
-| Plan v5 Phase 1 (measurement hygiene: heavy save, `sched_boost`, per-draw timer overhead) | **Current focus** |
-| Plan v5 Phase 2 (Probe 2.2 trivial PS, Counter 2.3 VS tfetch signs, conditional VS `9C5C` spec) | Pending Phase 1 |
-| Plan v5 Phase 3 (RT copy: targeted direct resolve, non-guest-depth `xfer`, boss D4 decision) | Pending Phase 2 |
+| Plan v5 Phase 1 (measurement hygiene: heavy save, `sched_boost`, per-draw timer overhead) | ✅ Done (Runs 103ce–103cf: `gpu_per_draw_timers=false` −4.8 ms bridge CP; `playtest_154` = 4,003 d/f) |
+| Plan v5 Phase 2 (Probe 2.2 trivial PS, Counter 2.3 VS tfetch signs, conditional VS `9C5C` spec) | ✅ Done (Runs 103cf–103cg: `vs_tex_draws=0.0/f` closed VS tfetch; Probe 2.2 proved 5.26 ms remaining Main-RT PS shader cost) |
+| Plan v5 Phase 3 (RT copy: targeted direct resolve, non-guest-depth `xfer`, boss D4 decision) | **Current focus** (start 3.1 read-only resolve audit) |
 | Plan v5 Phase 4 (conditional CP: `bind` split, `def_exec` offload) | Conditional on D4 |
 | Plan v5 Phase 5–6 (30 FPS pacing, 20-min M3 validation, post-30 FPS polish) | Last |
 
@@ -99,3 +99,5 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-053 / T-054 | Upstream `#757` (`shm_request_lockfree`, −3.4 ms bridge CP) + `#763` (`cp_type0_bulk`, −2.0 ms bridge CP), default on in `R103cc-cp-fast-on` | SDK `2f821f9`, `run-103cc` |
 | Run 103cd | Combined `R103cc-cp-fast-on` smoke check (`toohuman_159`) + combat/boss/Cyberspace playtest (`toohuman_160.1`/`160`): boss CP busy 51.6 → 41.1 ms (−10.5 ms), boss p50 66.3 → 50.1 ms, GPU confirmed #1 bottleneck everywhere, visually clean (D1) | `run-103cd` (both repos) |
 | T-055 / Run 103ce | Separate `gpu_per_draw_timers` cvar A/B (`toohuman_161`): **−4.8 ms** bridge CP busy (`24.8 → 20.0 ms`, `1.11 µs/draw`, ~−9 ms projected in boss) → defaulted `false` (`R103ce-drawtimers-off`) | SDK `def98c7`+, `run-103ce` |
+| T-056 / Run 103cf | Phase 1.1 `playtest_154` save (`4,003 d/f`) + Counter 2.3 `[port-vs-tex-signs]` (`toohuman_163`): `vs_tex_draws = 0.0/f` → Phase 2.3 VS tfetch spec closed | SDK `db30fa4`, `run-103cg` |
+| T-057 / Run 103cg | **Probe 2.2** trivial PS (`toohuman_164`, reverted, patch archived): total GPU −10.0 ms, **Main RT −5.26 ms** (`17.58 → 12.32 ms`) = entire remaining Main-RT PS shader ceiling | `run-103cg` (both repos) |

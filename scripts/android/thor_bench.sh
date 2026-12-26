@@ -26,7 +26,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 LABEL="${1:?usage: thor_bench.sh LABEL [options]}"; shift
-TAG=""; TOML_EXTRA="log_max_file_size_mb = 64"; ATTRACT=60; IDLE=""; AB=""; AB_PERIOD=5; COOL=0; SESSION_ABORT=1; NO_LAUNCH=0; NO_LAUNCH_ATTACH=0; COMPILE_WAIT=420; CORE_CHECK=1
+TAG=""; TOML_EXTRA="log_max_file_size_mb = 64"; ATTRACT=60; IDLE=""; AB=""; AB_PERIOD=5; COOL=0; SESSION_ABORT=1; NO_LAUNCH=0; NO_LAUNCH_ATTACH=0; COMPILE_WAIT=420; CORE_CHECK=1; CUSTOM_SAVE=""; MIN_DPF=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --tag) TAG="$2"; shift 2 ;;
@@ -37,6 +37,8 @@ $2"; shift 2 ;;
     --ab) AB="$2"; shift 2 ;;
     --ab-period) AB_PERIOD="$2"; shift 2 ;;
     --compile-wait) COMPILE_WAIT="$2"; shift 2 ;;
+    --save) CUSTOM_SAVE="$2"; shift 2 ;;
+    --min-dpf) MIN_DPF="$2"; shift 2 ;;
     --no-core-check) CORE_CHECK=0; shift ;;
     --cool) COOL=1; shift ;;
     --no-session-abort) SESSION_ABORT=0; shift ;;
@@ -58,7 +60,8 @@ fi
 [ -n "$IDLE" ] || IDLE=100
 
 PKG=com.toohuman.recomp
-SAVE_BACKUP=docs/history/save_backups/2026-11-23_thor_pre_run103v/B13EBABEBABEBABE
+DEFAULT_SAVE=docs/history/save_backups/2026-11-23_thor_pre_run103v/B13EBABEBABEBABE
+SAVE_BACKUP="${CUSTOM_SAVE:-$DEFAULT_SAVE}"
 DEV_USER=/sdcard/toohuman/user
 SHOTS=port/out/thor-logs/shots
 mkdir -p "$SHOTS"
@@ -66,10 +69,12 @@ TMP="$(mktemp -d)"
 log() { echo "[bench $(date +%T)] $*"; }
 dev_time() { adb shell date +%T | tr -d '\r'; }
 
-# Save md5 of the backup, for checks before and after.
+# Save md5 of the run backup and default restore backup.
 (cd "$SAVE_BACKUP" && find . -type f | sort | xargs md5 -r) | awk '{print $1}' > "$TMP/save_ref"
-save_ok() { adb shell "cd $DEV_USER/B13EBABEBABEBABE && find . -type f | sort | xargs md5sum" | awk '{print $1}' | diff -q - "$TMP/save_ref" >/dev/null; }
-restore_save() { adb push "$SAVE_BACKUP" "$DEV_USER/" >/dev/null && save_ok && log "save restored (md5 ok)" || log "SAVE RESTORE FAILED"; }
+(cd "$DEFAULT_SAVE" && find . -type f | sort | xargs md5 -r) | awk '{print $1}' > "$TMP/save_default_ref"
+save_ok() { adb shell "cd $DEV_USER/B13EBABEBABEBABE && find . -type f | sort | xargs md5sum" | awk '{print $1}' | diff -q - "${1:-$TMP/save_ref}" >/dev/null; }
+push_save() { adb shell "rm -rf $DEV_USER/B13EBABEBABEBABE" && adb push "$1" "$DEV_USER/" >/dev/null; }
+restore_save() { push_save "$DEFAULT_SAVE" && save_ok "$TMP/save_default_ref" && log "save restored (md5 ok)" || log "SAVE RESTORE FAILED"; }
 TOML_BACKUP=""
 restore_toml() {
   if [ -n "$TOML_BACKUP" ]; then
@@ -112,7 +117,7 @@ RSTAGE=$(adb shell getprop debug.graphics.gpu.profiler.perfetto | tr -d '\r')
 LAYERS=$(adb shell settings get global gpu_debug_layers | tr -d '\r')
 [ "$RSTAGE" = 1 ] && log "WARNING: debug.graphics.gpu.profiler.perfetto=1 (render stages on; +GPU time). Set it to 0 unless tracing."
 [ "$LAYERS" != null ] && [ -n "$LAYERS" ] && log "WARNING: gpu_debug_layers=$LAYERS (AGI layer injection is on)"
-save_ok || { log "device save differs from backup: restoring first"; restore_save; }
+save_ok || { log "pushing run save ($SAVE_BACKUP)"; push_save "$SAVE_BACKUP" && save_ok || abort "failed to push run save"; }
 
 if [ -n "$TOML_EXTRA" ]; then
   TOML_BACKUP="$TMP/toohuman.toml.orig"
@@ -199,9 +204,13 @@ sleep "$ATTRACT"
 press 315; sleep 5; shot "${LOGNAME%.log}_menu"; T_MENU=$(dev_time)
 press 304; log "Continue Campaign at $(dev_time)"
 
-# 5. Bridge idle: wait for 4,305 d/f, then idle for $IDLE seconds.
+# 5. Gameplay idle: wait for 4,305 d/f (or >= MIN_DPF when --min-dpf is set), then idle for $IDLE seconds.
 end=$(( $(date +%s) + 120 ))
-until [ "$(last_dpf)" = 4305 ]; do alive || abort "process died while loading"; [ $(date +%s) -lt $end ] || abort "bridge idle (4,305 d/f) not reached; see the menu screenshot"; sleep 3; done
+if [ -n "$MIN_DPF" ]; then
+  until [ "$(last_dpf)" -ge "$MIN_DPF" ] 2>/dev/null; do alive || abort "process died while loading"; [ $(date +%s) -lt $end ] || abort "scene (>= $MIN_DPF d/f) not reached; see the menu screenshot"; sleep 3; done
+else
+  until [ "$(last_dpf)" = 4305 ]; do alive || abort "process died while loading"; [ $(date +%s) -lt $end ] || abort "bridge idle (4,305 d/f) not reached; see the menu screenshot"; sleep 3; done
+fi
 T_IDLE=$(dev_time); shot "${LOGNAME%.log}_bridge"; check_shot "${LOGNAME%.log}_bridge"; log "bridge idle from $T_IDLE"
 if [ "$NO_LAUNCH" = 1 ]; then
   log "holding bridge idle for the capture (until the app exits or ${IDLE} s)"

@@ -1,8 +1,8 @@
 # Active Context (update after every run)
 
 **As of:** 2026-12-26. Synced to [PLAN_THOR_30FPS_V5.md](docs/PLAN_THOR_30FPS_V5.md) after [AUDIT_2026_12_23.md](docs/AUDIT_2026_12_23.md). Old run-by-run notes are in `RUN_LOG.md` and git history.
-**Last completed runs:** Run 103cd (Phase 0.2–0.3 combined `R103cc-cp-fast-on` smoke `toohuman_159` + multi-area playtest `toohuman_160.1`/`160`: visually clean **D1**, boss CP busy `41.1 ms` **−10.5 ms**), **Run 103ce** (Phase 1.3 T-055 `gpu_per_draw_timers` A/B `toohuman_161`: **−4.8 ms CP busy** on bridge `24.8 → 20.0 ms`, `1.11 µs/draw`, extrapolates to ~−9 ms in boss → defaulted `false` in `R103ce-drawtimers-off`).
-**Deployed APK on Thor:** `R103ce-drawtimers-off` (`gpu_per_draw_timers=false` default + `#757` + `#763` + T-052 + T-051 + T-050 + T-044 all default on).
+**Last completed runs:** Run 103cd (Phase 0.2–0.3 `R103cc-cp-fast-on` playtest: boss CP `41.1 ms` **−10.5 ms**, visually clean **D1**), Run 103ce (Phase 1.3 T-055 `gpu_per_draw_timers=false`: **−4.8 ms** bridge CP `24.8 → 20.0 ms`, ~−9 ms projected in boss), Run 103cf (Phase 1.1 `playtest_154` = `4,003 d/f`; Phase 2.2 T-056 Counter 2.3: **`vs_tex_draws = 0.0/f`** → Phase 2.3 VS tfetch spec closed), **Run 103cg** (Phase 2.1 **Probe 2.2** trivial PS, reverted: total GPU `36.0 → 26.0 ms` −10.0 ms, **Main RT `17.58 → 12.32 ms` (−5.26 ms)** = entire remaining Main-RT PS shader ceiling).
+**Deployed APK on Thor:** `R103cf-vstsigns` (clean non-probe: T-056 `[port-vs-tex-signs]` + `gpu_per_draw_timers=false` + `#757` + `#763` + T-052 + T-051 + T-050 + T-044).
 
 ## Where we are (2026-12-26, SLOW `sched_boost = 0`, `gmhz = 680`)
 - **Targets (Plan v5):** Stable 30 FPS requires **GPU ≤ ~32 ms** and **CP busy ≤ ~30 ms** (≥ 95% frames ≤ 34 ms). A 20 FPS boss fallback requires **GPU ≤ ~48 ms** and **CP busy ≤ ~48 ms** (boss CP `41.1 ms` is already under 48 ms).
@@ -23,9 +23,9 @@
 ## Current plan: `docs/PLAN_THOR_30FPS_V5.md` (2026-12-23)
 GPU-first path to stable 30 FPS (sits alongside `PLAN_THOR_30FPS_V4.md`). Save point `snapshot-pre-v4` tagged in both repos + APFS clone `~/Snapshots/too-human-2026-12-20-pre-v4`.
 - **Phase 0:** ✅ Done (Run 103cd).
-- **Phase 1 (in progress):** (1.3) ✅ Done (Run 103ce: `gpu_per_draw_timers=false` saves **−4.8 ms** bridge CP busy, ~−9 ms projected in boss); (1.2) High Performance toggle checked (stays `sched_boost=0`, stock state accepted as baseline); (1.1) test `2026-12-20_thor_playtest_154` for a repeatable ~8,000+ d/f route.
-- **Phase 2:** Cheap shader checks & low-risk VS win — Probe 2.2 trivial PS (**D3**), Counter 2.3 VS texture-fetch signs, conditional VS `9C5C` tfetch specialization (~0.5–1.5 ms, T-050 pattern).
-- **Phase 3:** Render-target copying & boss reality check — read-only resolve audit → targeted 1–2 resolve prototype (~2–3 ms, **D2**, flip `direct_host_resolve` default `false` first) → non-guest-depth `xfer` reduction (~1.5–3 ms) → Boss decision (**D4**: visual trade-offs for 30 FPS vs. 20 FPS floor ≤ 48 ms).
+- **Phase 1:** ✅ Done (1.3 `gpu_per_draw_timers=false` −4.8 ms bridge CP; 1.2 High Perf toggle checked, `sched_boost=0` stock baseline; 1.1 `playtest_154` loads at `4,003 d/f`, keeping bridge idle + manual boss playtests).
+- **Phase 2:** ✅ Done (Counter 2.3 `vs_tex_draws = 0.0/f` closed Phase 2.3 VS tfetch spec; Probe 2.2 trivial PS proved only `5.26 ms` of Main-RT PS shader cost remains vs `12.32 ms` VS + raster/MSAA fill).
+- **Phase 3 (current):** Render-target copying & boss reality check — **(3.1) read-only resolve audit** (identify 1–2 safe resolves out of ~20/f for a small targeted direct host resolve worth ~2–3 ms) → **D2** → (3.2) targeted direct resolve behind `direct_host_resolve` (flipped default `false` first) → (3.3) non-guest-depth `xfer` reduction (~1.5–3 ms) → (3.4) Boss decision **D4**.
 - **Phase 4 (conditional on D4):** Profile `bind` (~9 ms) and/or `def_exec` (~7.7–8 ms) only if CP busy exceeds the D4 target (≤ 30 ms or ≤ 48 ms).
 - **Phases 5–6:** Even 30 FPS pacing (≥ 95% ≤ 34 ms), 20-min M3 validation, then post-30 FPS polish/progression.
 
