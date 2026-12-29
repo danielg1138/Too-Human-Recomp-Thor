@@ -11,7 +11,7 @@
 | Plan v5 Phase 2 (Probe 2.2 trivial PS, Counter 2.3 VS tfetch signs, conditional VS `9C5C` spec) | ✅ Done (Runs 103cf–103cg: `vs_tex_draws=0.0/f` closed VS tfetch; Probe 2.2 proved 5.26 ms remaining Main-RT PS shader cost) |
 | Plan v5 Phase 3 (RT copy: non-guest-depth `xfer` skip T-060, Smart-fan playtest) | ✅ Done (`R103cm-xfer2-on`: `vulkan_xfer_skip_cross_aspect=2` default on; T-036 retired `0`; bridge `33.5 ms` / `94.8% <=34ms`, boss `44.9 ms` GPU / `28.9 ms` CP) |
 | Plan v5 Phase 4 (conditional CP) | ⏭️ Skipped (boss CP already `28.9 ms`!) |
-| Plan v5 Phase 5–6 (30/20 FPS pacing, 20-min M3 validation, post-30 FPS polish) | **Current focus** (start Phase 5.1 frame pacing) |
+| Plan v5 Phase 5–6 (30/20 FPS pacing, 20-min M3 validation, post-30 FPS polish) | **Current focus** (5.1 ✅ Done `R103cn-pace30`; next: 5.2 M3 20-min validation playtest) |
 
 ## What works (confirmed)
 - Mac: boot, audio, cutscenes, 3D gameplay, menus without flicker.
@@ -105,3 +105,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-059 / Run 103ci | Step 3.2 **Probe** trivial VS + ladder (`toohuman_166`/`167`, reverted, patch archived): Main RT `17.34 ms` = `~8.4 ms` VS + `5.2 ms` PS + `~3.7 ms` floor; fill ≈ 0–1 ms on bridge | `run-103ci` (both repos) |
 | T-036 / Run 103cj | Step 3.3 `#757` fast-path fix + H-T31a proof (`unwatched=40 / stale_hits=363`) + writable-page clip fix (`unwatched=0 / stale_hits=0`, **−1.1 ms GPU**, **−1.2 ms CP** on bridge; retired to `0` in Run 103cm after `H-T31b` streamed-vertex corruption in `toohuman_172`) | SDK `b0d82bf`, `run-103cj` |
 | T-060 / Runs 103ck–103cm | Cross-aspect `xfer` skip (`vulkan_xfer_skip_cross_aspect = 2`, default on in `R103cm-xfer2-on`): **−2.4 ms** bridge GPU (`xfer` `7.24 → 4.91 ms`), boss GPU `49.9 → 44.9 ms`, boss CP `41.1 → 28.9 ms`; isolation playtest (`173`) + default smoke (`174`: `33.5 ms` GPU, `p50/p90 33.2/34.0`, `94.8% <=34 ms`) visually clean | `run-103cm` (both repos) |
+| T-061 / Run 103cn | Phase 5.1 phase-locked 30 FPS swap pacer (`gpu_frame_pace_fps = 30` default on in `R103cn-pace30`): attract **99.9% dead-flat 33.3 ms** (`p50/p90/1%_low = 33.3/33.3/33.3 ms`, `<=17 ms` `36.5% → 0.0%`); steady bridge `96.6% <=34 ms`, `p90` `34.0 → 33.5 ms` | `run-103cn` (both repos) |

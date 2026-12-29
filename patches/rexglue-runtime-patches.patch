@@ -1519,7 +1519,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..b1d54b8 100644
+index a744375..16642e8 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -1554,11 +1554,16 @@ index a744375..b1d54b8 100644
  #include <rex/graphics/command_processor.h>
  #include <rex/graphics/flags.h>
  #include <rex/graphics/graphics_system.h>
-@@ -37,7 +53,21 @@
+@@ -37,7 +53,26 @@
  
  REXCVAR_DEFINE_BOOL(vsync, true, "GPU", "Enable vertical sync");
  
 -REXCVAR_DEFINE_BOOL(clear_memory_page_state, true, "GPU",
++REXCVAR_DEFINE_INT32(
++    gpu_frame_pace_fps, 30, "GPU",
++    "T-061 (Phase 5.1): minimum swap-to-swap frame pacing target in FPS (0 = off, 30 = even 33.33ms)")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
 +REXCVAR_DEFINE_BOOL(gpu_coarse_timers, true, "GPU",
 +                    "Enable low-overhead coarse per-frame/submission timers (pm4, def_exec, submit, pres, wfn)")
 +    .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -1577,7 +1582,7 @@ index a744375..b1d54b8 100644
                      "Refresh page-valid state from GPU-written memory at frame end. "
                      "Disable for minor CPU overhead reduction, but may break memory coherency.")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
-@@ -80,12 +110,292 @@ REXCVAR_DEFINE_BOOL(async_shader_compilation, true, "GPU",
+@@ -80,12 +115,292 @@ REXCVAR_DEFINE_BOOL(async_shader_compilation, true, "GPU",
                      "pipelines are being prepared.")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
@@ -1870,7 +1875,7 @@ index a744375..b1d54b8 100644
  ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
    if (value == "fast") {
      return ReadbackResolveMode::kFast;
-@@ -99,6 +409,409 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
+@@ -99,6 +414,409 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
    return ReadbackResolveMode::kDisabled;
  }
  
@@ -2280,16 +2285,16 @@ index a744375..b1d54b8 100644
  }  // namespace
  
  CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
-@@ -116,6 +829,8 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
+@@ -116,6 +834,8 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103cm-xfer2-on date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103cn-pace30 date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
    // VdGetCurrentDisplayGamma.
-@@ -211,17 +926,19 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -211,17 +931,19 @@ void CommandProcessor::WorkerThreadMain() {
      }
  
      uint32_t write_ptr_index = write_ptr_index_.load();
@@ -2312,7 +2317,7 @@ index a744375..b1d54b8 100644
            rex::thread::Wait(write_ptr_index_event_.get(), true,
                              std::chrono::milliseconds(wait_time_ms));
          }
-@@ -230,22 +947,34 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -230,22 +952,34 @@ void CommandProcessor::WorkerThreadMain() {
          loop_count++;
          write_ptr_index = write_ptr_index_.load();
        } while (worker_running_ && pending_fns_.empty() &&
@@ -2356,7 +2361,7 @@ index a744375..b1d54b8 100644
      }
  
      // FIXME: We're supposed to process the WAIT_UNTIL register at this point,
-@@ -312,12 +1041,16 @@ bool CommandProcessor::SetupContext() {
+@@ -312,12 +1046,16 @@ bool CommandProcessor::SetupContext() {
  void CommandProcessor::ShutdownContext() {}
  
  void CommandProcessor::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
@@ -2373,7 +2378,7 @@ index a744375..b1d54b8 100644
    // CP_RB_RPTR_ADDR Ring Buffer Read Pointer Address 0x70C
    // ptr = RB_RPTR_ADDR, pointer to write back the address to.
    read_ptr_writeback_ptr_ = ptr;
-@@ -614,27 +1347,36 @@ void CommandProcessor::ReturnFromWait() {}
+@@ -614,27 +1352,36 @@ void CommandProcessor::ReturnFromWait() {}
  
  uint32_t CommandProcessor::ExecutePrimaryBuffer(uint32_t read_index, uint32_t write_index) {
    SCOPE_profile_cpu_f("gpu");
@@ -2417,7 +2422,7 @@ index a744375..b1d54b8 100644
  
    // Execute commands!
    memory::RingBuffer reader(memory_->TranslatePhysical(ptr), count * sizeof(uint32_t));
-@@ -643,20 +1385,20 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
+@@ -643,20 +1390,20 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
      if (!ExecutePacket(&reader)) {
        // Return up a level if we encounter a bad packet.
        REXGPU_ERROR("**** INDIRECT RINGBUFFER: Failed to execute packet.");
@@ -2440,7 +2445,7 @@ index a744375..b1d54b8 100644
        break;
      }
    } while (reader.read_count());
-@@ -674,10 +1416,16 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
+@@ -674,10 +1421,16 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
    }
  
    switch (packet_type) {
@@ -2459,7 +2464,7 @@ index a744375..b1d54b8 100644
      case 0x02:
        return ExecutePacketType2(reader, packet);
      case 0x03:
-@@ -695,13 +1443,22 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
+@@ -695,13 +1448,22 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
  
    uint32_t count = ((packet >> 16) & 0x3FFF) + 1;
    if (reader->read_count() < count * sizeof(uint32_t)) {
@@ -2485,7 +2490,7 @@ index a744375..b1d54b8 100644
    for (uint32_t m = 0; m < count; m++) {
      uint32_t reg_data = reader->ReadAndSwap<uint32_t>();
      uint32_t target_index = write_one_reg ? base_index : base_index + m;
-@@ -714,6 +1471,15 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
+@@ -714,6 +1476,15 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
  bool CommandProcessor::ExecutePacketType1(memory::RingBuffer* reader, uint32_t packet) {
    // Type-1 packet.
    // Contains two registers of data. Type-0 should be more common.
@@ -2501,7 +2506,7 @@ index a744375..b1d54b8 100644
    uint32_t reg_index_1 = packet & 0x7FF;
    uint32_t reg_index_2 = (packet >> 11) & 0x7FF;
    uint32_t reg_data_1 = reader->ReadAndSwap<uint32_t>();
-@@ -736,9 +1502,14 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -736,9 +1507,14 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
    auto data_start_offset = reader->read_offset();
  
    if (reader->read_count() < count * sizeof(uint32_t)) {
@@ -2519,7 +2524,7 @@ index a744375..b1d54b8 100644
    }
  
    // & 1 == predicate - when set, we do bin check to see if we should execute
-@@ -752,6 +1523,16 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -752,6 +1528,16 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      }
    }
  
@@ -2536,7 +2541,7 @@ index a744375..b1d54b8 100644
    bool result = false;
    switch (opcode) {
      case PM4_ME_INIT:
-@@ -760,19 +1541,30 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -760,19 +1546,30 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      case PM4_NOP:
        result = ExecutePacketType3_NOP(reader, packet, count);
        break;
@@ -2571,7 +2576,7 @@ index a744375..b1d54b8 100644
      case PM4_REG_RMW:
        result = ExecutePacketType3_REG_RMW(reader, packet, count);
        break;
-@@ -797,24 +1589,42 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -797,24 +1594,42 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      case PM4_EVENT_WRITE_ZPD:
        result = ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
        break;
@@ -2620,7 +2625,7 @@ index a744375..b1d54b8 100644
      case PM4_IM_LOAD:
        result = ExecutePacketType3_IM_LOAD(reader, packet, count);
        break;
-@@ -881,8 +1691,8 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -881,8 +1696,8 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
  
      default:
        REXGPU_INFO("Unimplemented GPU OPCODE: 0x{:02X}\t\tCOUNT: {}\n", opcode, count);
@@ -2630,7 +2635,7 @@ index a744375..b1d54b8 100644
        break;
    }
  
-@@ -913,9 +1723,15 @@ bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader, uint32
+@@ -913,9 +1728,15 @@ bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader, uint32
  bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader, uint32_t packet,
                                                      uint32_t count) {
    SCOPE_profile_cpu_f("gpu");
@@ -2646,10 +2651,36 @@ index a744375..b1d54b8 100644
    for (int n = 0; n < 6; n++) {
      if (cpu_mask & (1 << n)) {
        if (graphics_system_) {
-@@ -958,6 +1774,331 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
+@@ -958,6 +1779,357 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
    uint32_t frontbuffer_height = reader->ReadAndSwap<uint32_t>();
    reader->AdvanceRead((count - 4) * sizeof(uint32_t));
  
++  // T-061 (Phase 5.1): phase-locked minimum swap interval pacing (eliminates 16.7/33.3 ms
++  // judder in <33 ms scenes and post-spike catch-up bursts, with 0 ms wait when GPU > period).
++  {
++    using Clock = std::chrono::steady_clock;
++    static Clock::time_point s_next_swap_deadline{};
++    const int32_t pace_fps = REXCVAR_GET(gpu_frame_pace_fps);
++    if (pace_fps > 0) {
++      const auto period = std::chrono::nanoseconds(1000000000LL / int64_t(pace_fps));
++      auto t_now = Clock::now();
++      if (s_next_swap_deadline != Clock::time_point{} && t_now < s_next_swap_deadline) {
++        const auto sleep_until = s_next_swap_deadline - std::chrono::microseconds(1500);
++        if (t_now < sleep_until) {
++          std::this_thread::sleep_until(sleep_until);
++        }
++        while (Clock::now() < s_next_swap_deadline) {
++          std::this_thread::yield();
++        }
++        s_next_swap_deadline += period;
++      } else {
++        s_next_swap_deadline = t_now + period;
++      }
++    } else {
++      s_next_swap_deadline = Clock::time_point{};
++    }
++  }
++
 +  // PORT DIAGNOSTIC: per-second VdSwap rate — proves the guest main loop is
 +  // submitting frames. Remove once rendering is confirmed.
 +  {
@@ -2978,7 +3009,7 @@ index a744375..b1d54b8 100644
    IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
  
    ++counter_;
-@@ -989,6 +2130,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -989,6 +2161,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
  
    bool is_memory = (wait_info & 0x10) != 0;
  
@@ -2990,7 +3021,7 @@ index a744375..b1d54b8 100644
    bool matched = false;
    do {
      uint32_t value = 0;
-@@ -1030,15 +2176,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1030,15 +2207,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
          break;
      }
      if (!matched) {
@@ -3012,7 +3043,7 @@ index a744375..b1d54b8 100644
          rex::thread::SyncMemory();
          ReturnFromWait();
  
-@@ -1052,6 +2198,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1052,6 +2229,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
      }
    } while (!matched);
  
@@ -3030,7 +3061,7 @@ index a744375..b1d54b8 100644
    return true;
  }
  
-@@ -1291,82 +2448,86 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
+@@ -1291,82 +2479,86 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
    // when true, render conditionally based on query result
    // uint32_t viz_use = viz_query_condition & 0x100;
  
