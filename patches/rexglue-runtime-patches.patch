@@ -1519,7 +1519,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..466aa91 100644
+index a744375..b1d54b8 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -2284,7 +2284,7 @@ index a744375..466aa91 100644
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103ck-xfer-skip date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103cm-xfer2-on date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
@@ -4214,7 +4214,7 @@ index d49e9c3..25e37ab 100644
            "PrimitiveProcessor: Failed to request index buffer 0x{:08X}, 0x{:X} "
            "bytes needed, in the shared memory",
 diff --git a/src/graphics/shared_memory.cpp b/src/graphics/shared_memory.cpp
-index ec0df7c..3ecd5ab 100644
+index ec0df7c..e61e5c0 100644
 --- a/src/graphics/shared_memory.cpp
 +++ b/src/graphics/shared_memory.cpp
 @@ -10,7 +10,10 @@
@@ -4238,10 +4238,10 @@ index ec0df7c..3ecd5ab 100644
 +
 +#include "port_upload_stats.h"  // T-008
 +
-+REXCVAR_DEFINE_INT32(shm_vertex_upload_block_kb, 64, "GPU",
++REXCVAR_DEFINE_INT32(shm_vertex_upload_block_kb, 0, "GPU",
 +                     "T-031/T-036: widen vertex-fetch shared-memory requests to aligned blocks of "
-+                     "this many KB (power of two; 0 = off), clipped to contiguous writable pages. "
-+                     "Default 64 since Run 103cj-m (0 unwatched, 0 stale_hits, clean playtest)");
++                     "this many KB (power of two; 0 = off). Default 0 (retired after Run 103cl/cm: "
++                     "even clipped to writable pages, widening corrupted streamed world geometry)");
 +REXCVAR_DEFINE_BOOL(shm_request_lockfree, true, "GPU",
 +                    "T-053 (#757): lock-free RequestRanges fast path when all pages are valid")
 +    .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -10168,7 +10168,7 @@ index cdbedae..1b0cbd8 100644
      DeferredCommandBuffer& command_buffer = command_processor_.deferred_command_buffer();
  
 diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
-index 0298f06..c8f821c 100644
+index 0298f06..78b848d 100644
 --- a/src/graphics/vulkan/render_target_cache.cpp
 +++ b/src/graphics/vulkan/render_target_cache.cpp
 @@ -11,10 +11,13 @@
@@ -10205,9 +10205,9 @@ index 0298f06..c8f821c 100644
 +    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 +
 +REXCVAR_DEFINE_INT32(
-+    vulkan_xfer_skip_cross_aspect, 0, "GPU/Vulkan",
++    vulkan_xfer_skip_cross_aspect, 2, "GPU/Vulkan",
 +    "T-060: skip cross-aspect EDRAM ownership transfers (0 = off, 1 = skip pure d2c/c2d, "
-+    "2 = skip all is_depth != dest.is_depth including chd2d/chdc2d/c2s)")
++    "2 = skip all is_depth != dest.is_depth including chd2d/chdc2d/c2s; default 2 since Run 103cm)")
 +    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 +
 +namespace rex::graphics {
