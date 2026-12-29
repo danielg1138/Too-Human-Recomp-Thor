@@ -1,8 +1,8 @@
 # Active Context (update after every run)
 
 **As of:** 2026-12-29. Synced to [PLAN_THOR_30FPS_V5.md](docs/PLAN_THOR_30FPS_V5.md) + expedited 30 FPS exploration / 20 FPS combat target. Old run-by-run notes are in `RUN_LOG.md` and git history.
-**Last completed runs:** Run 103ck–103cm (T-060 `vulkan_xfer_skip_cross_aspect = 2` default on; T-036 retired `0`), **Run 103cn** (Phase 5.1 T-061 `R103cn-pace30` `gpu_frame_pace_fps = 30` default on, `toohuman_175`: attract **99.9% dead-flat 33.3 ms** `p50/p90/1%_low = 33.3/33.3/33.3 ms`, `<=17 ms` `36.5% → 0.0%`; steady bridge `96.6% <=34 ms`, `p90` `34.0 → 33.5 ms`).
-**Deployed APK on Thor:** `R103cn-pace30` (T-061 `gpu_frame_pace_fps=30` + T-060 `vulkan_xfer_skip_cross_aspect=2` + T-036 retired `0` + `#757` + `#763` + T-055 `gpu_per_draw_timers=false` + T-052 + T-051 + T-050 + T-044).
+**Last completed runs:** Run 103cn (Phase 5.1 T-061 `R103cn-pace30` `gpu_frame_pace_fps = 30` default on), **Run 103co (M3 Validation PASSED, `m3-thor-30-20fps`):** 27-min Smart-fan playtest (`toohuman_176.log`, 810 w, 41,809 3D frames, `0 VK_ERROR`, `gmhz=680` throughout, user overlay `<70 °C`): `0.0% <=17ms`, exploration corridors `p50/p90 = 33.3/33.4–33.6 ms`, heavy/boss `95.6% <=50 ms`, tram crossroads (`10,335 d/f`, 131 w) locked 20 FPS (`p50/p90/1%_low = 49.5/50.4/50.7 ms`, GPU `43.7 ms`, CP `31.8 ms`).
+**Deployed APK on Thor:** `R103cn-pace30` (M3 milestone build: T-061 `gpu_frame_pace_fps=30` + T-060 `vulkan_xfer_skip_cross_aspect=2` + T-036 retired `0` + `#757` + `#763` + T-055 `gpu_per_draw_timers=false` + T-052 + T-051 + T-050 + T-044).
 
 ## Where we are (2026-12-26, SLOW `sched_boost = 0`, `gmhz = 680`)
 - **Targets (Plan v5):** Stable 30 FPS requires **GPU ≤ ~32 ms** and **CP busy ≤ ~30 ms** (≥ 95% frames ≤ 34 ms). A 20 FPS boss fallback requires **GPU ≤ ~48 ms** and **CP busy ≤ ~48 ms** (boss CP `41.1 ms` is already under 48 ms).
@@ -27,7 +27,8 @@ GPU-first path to stable 30 FPS (sits alongside `PLAN_THOR_30FPS_V4.md`). Save p
 - **Phase 2:** ✅ Done (Counter 2.3 `vs_tex_draws = 0.0/f` closed Phase 2.3 VS tfetch spec; Probe 2.2 trivial PS proved only `5.26 ms` of Main-RT PS shader cost remains vs `12.32 ms` VS + raster/MSAA fill).
 - **Phase 3 (done for 30/20 target):** (3.0–3.2) ✅ Done (`run-103ch`/`103ci`); (3.3) T-036 retired to `0` (`H-T31b` streamed-vertex corruption confirmed in `103cl`/`103cm`); (3.5/T-060) ✅ **`vulkan_xfer_skip_cross_aspect = 2` default on (`R103cm-xfer2-on`)** — bridge `33.5 ms` GPU (`p50/p90 33.2/34.0`, `94.8% <=34 ms`), interior `30.2–31.6 ms`, boss `44.9 ms` GPU / `28.9 ms` CP (`p50/p90 49.7/50.5`), Cyberspace `25.0 ms`; (3.4 direct host resolve deferred).
 - **Phase 4:** Deferred (boss CP `28.9 ms` is already well under both 30 ms and 48 ms!).
-- **Phases 5–6 (active):** (5.1) ✅ Done (`run-103cn`: `gpu_frame_pace_fps = 30` default on, 99.9% dead-flat 33.3 ms in <33 ms scenes); **(5.2, next)** M3 20-min Smart-fan validation playtest → tag M3 & push `main` → post-30 FPS polish/progression.
+- **Phase 5 (M3):** ✅ **DONE (`m3-thor-30-20fps`)** — (5.1) `run-103cn` phase-locked 30 FPS pacer; (5.2) `run-103co` 27-min Smart-fan M3 validation passed.
+- **Phase 6 (optional future work):** Hitch reduction (`#788`/`#753`), Chapter 2+ manifest thunks, or targeted direct host resolve (Step 3.4) if pushing heavy combat toward 30 FPS later.
 
 ## Shader findings (Runs 103bp–103cb)
 - Main RT (bridge): 3,234 draws/f, 2.11 M vertices/f; VS `9C5C` + `D729` = 80 % of draws (967 / 525 driver instr, util 100 %); **0 draws use a scratch or labeled VS**. Top PS `CCE0` / `CBBE` (37 % of draws): ~2,800 driver instr before T-050/T-052.
