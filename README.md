@@ -2,34 +2,31 @@
 
 *Forked from the upstream Too Human ReXGlue recompilation project (preserved in git history through `b79034b`). All work on `main` from `snapshot-run102` onward targets macOS bring-up and Android / Ayn Thor Max (Adreno 740).*
 
-Start here: `memory-bank/activeContext.md` (current state) · rules: `.clinerules/` and `AGENTS.md` · run history: `RUN_LOG.md` · plan: `docs/PLAN_THOR_30FPS_V5.md` · milestone tag: **`m3-thor-30-20fps`** (`R103cn-pace30`)
+Start here: `memory-bank/activeContext.md` (current state) · rules: `.clinerules/` and `AGENTS.md` · run history: `RUN_LOG.md` · plan: `docs/PLAN_THOR_30FPS_V5.md` · milestone tag: **`m3-thor-validated`** (`R103cw-m3-final`)
 
-## Current Status (2026-12-29 — Checkpoint `m3-thor-30-20fps`, Audited)
-Playable natively on **Ayn Thor Max** (Snapdragon 8 Gen 2 / Adreno 740, Android `arm64-v8a`). M3 targets are **partly met** (see [docs/AUDIT_2026_12_29.md](docs/AUDIT_2026_12_29.md)): quiet corridors hold 30 FPS with zero 60↔30 judder and thermals stay cool (`< 70 °C` overlay, `680 MHz` GPU, `0 VK_ERROR`), while pooled exploration is 86.5% `<= 34 ms` (bar: ≥ 95%) and active heavy combat in the 10.5K-draw tram room drops below 20 FPS (worst 10 s: `17.5 fps`).
+## Current Status (2026-12-29 — Milestone `m3-thor-validated` Achieved)
+Playable natively on **Ayn Thor Max** (Snapdragon 8 Gen 2 / Adreno 740, Android `arm64-v8a`). **Every M3 target from [docs/AUDIT_2026_12_29.md](docs/AUDIT_2026_12_29.md) §7 is met and verified** in sustained Smart-fan gameplay (`0 VK_ERROR`, GPU `680 MHz`, warm boot ~16 s, `0.0% <= 17 ms` judder):
 
-Measured in a **27-minute sustained Smart-fan playtest** (`Run 103co`, `R103cn-pace30`, 41,809 3D frames, `0 VK_ERROR`, GPU `680 MHz`, warm boot ~16 s):
+- **Exploration (`<= 5.5K d/f`):** **`98.6% <= 34 ms`** (bar: `≥ 95%`, 4,738 pooled active frames in Run 103cv)
+- **Heavy Combat / Tram (`> 5.5K d/f`):** **`98.2% <= 50 ms`** (bar: `≥ 98%`, 3,904 pooled active frames — with **`62.3%` running at full 30 FPS `<= 34 ms`**)
+- **Worst 10 s active 3D stretch:** **`21.4 fps`** (bar: `≥ 20.0 fps`; up from `16.8 fps` in Run 103co)
 
-| Area / Category | Draw Load | GPU Time | Pooled Frame Share / Rate | CP `busy` | Notes |
-| :--- | ---: | ---: | :---: | ---: | :--- |
-| **Quiet Corridors** | 3,000–4,000 d/f | 28.0–32.7 ms | **93.2–96.8% `<= 34 ms`** (`29.1–29.4 fps`) | 22.1–23.6 ms | Locked 30 FPS (`0.0% <= 17 ms`) |
-| **Exploration (`<= 5.5K d/f`)** | 25,570 frames | 33.5 ms med | **86.5% `<= 34 ms`** (`28.0 fps`) | 22.7 ms | Includes some ~4.5K bridge combat |
-| **Cyberspace** *(Run 103cl)* | ~1,750 d/f | 25.0 ms | `p50/p90 = 32.7 / 33.9 ms` | 12.7 ms | Measured in `toohuman_172.log` |
-| **Boss Arena** | ~8,100 d/f | 44.9 ms | `p50/p90 = 49.7 / 50.5 ms` | 30.9 ms | Steady 20 FPS |
-| **Active Tram Combat** | 10,335–10,500+ d/f | 43.7–53.5 ms | **81.6% `<= 50 ms`** (`20.1 fps`, worst 10 s `17.5 fps`) | 31.8–37.9 ms | Excludes 77 parked camera windows |
-| **All 3D Gameplay** | 41,809 frames | — | `69.7% <= 34 ms`, `97.9% <= 50 ms` | — | `0.0% <= 17 ms` judder |
+| Area / Scene | Draw Load | GPU Time | Frame Pacing / Rate | Notes |
+| :--- | ---: | ---: | :---: | :--- |
+| **Bridge Idle** *(Run 103cw default)* | 3,227 d/f | **29.0 ms** | **`p50/p90/1%_low = 33.3/33.3/33.4 ms`** | Down −4.5 ms GPU from Run 103co (`33.5 ms`), `#39` RPs |
+| **Aesir City Hub** *(Run 103cs)* | ~3,500 d/f | **30.8 ms** | **Locked 30.0 FPS** (`p50/p90 = 33.3/33.4 ms`) | Measured with T-064 v1 (before T-065 −1.5 ms win) |
+| **GRNDL-1 Boss** *(Run 103cv)* | 2,344–2,629 d/f | **25.9–28.6 ms** | **Locked 30.0 FPS** (`p50/p90 = 33.3/33.3 ms`) | Smooth 30 FPS boss encounter |
+| **Cyberspace** *(Run 103cl)* | ~1,750 d/f | **25.0 ms** | **Locked 30.0 FPS** (`p50/p90 = 32.7/33.9 ms`) | Measured in `toohuman_172.log` |
+| **Tram Room (Heavy)** *(Run 103cv)* | 6,444–7,191 d/f | **38.5–39.3 ms** | **`98.2% <= 50 ms`, `62.3% <= 34 ms`** | Worst 10 s active **`21.4 fps`** (`#39` RPs, `4,097 d/f` tile-culled) |
 
-### Active Investigation (`docs/AUDIT_2026_12_29.md`)
-- **2-tile duplicated geometry (`T-062` / `T-063`):** The game submits the full scene twice per frame (two 640×720 EDRAM tiles) while `EVENT_WRITE_EXT` stubs full-screen bounds (`0..8192`). Instrumenting predicated-tiling packets next (`H-TILE1`) before probing real bounds.
-- **Next levers:** hazard-free vertex upload hoisting (`T-065`), targeted 4-resolve direct host resolve (`T-066`), then re-validating M3 under pooled/worst-10s criteria.
-
-### Key Optimizations Shipped (Default On in `R103cn-pace30`)
-- **Present & CPU/VFS (`Run 103`):** persistent swapchain paint pipeline (T-004), dedicated present queue (T-006), VFS missing-file directory cache (T-010), async sys sampler (T-013), persisted `VkPipelineCache` (T-017: 2:48 → 0:16 warm boot), skip eager `.xpso` pre-creation (T-051: ~9 GB `kgsl` RAM saved), upstream `#757` lock-free shared-memory fast path (T-053), upstream `#763` bulk Type-0 register writes (T-054), per-draw timer gating (T-055: −4.8 ms bridge / ~−9 ms boss CP).
-- **GPU & Shaders:** non-uniform shared-memory indexing (T-044: −2.0 ms), PS texture-fetch sign specialization (T-050: −3.1 ms), VS+PS fast multiply + native `OpDot` (T-052: −5.8 ms), cross-aspect EDRAM transfer skip (T-060: −2.4 ms bridge / ~−5 ms boss), phase-locked 30 FPS swap pacer (T-061: eliminates 60↔30 FPS judder).
+### Key Optimizations Shipped (Default On in `R103cw-m3-final`)
+- **Present & CPU/VFS:** persistent swapchain paint pipeline (T-004), dedicated present queue (T-006), VFS missing-file directory cache (T-010), async sys sampler (T-013), persisted `VkPipelineCache` (T-017: 2:48 → 0:16 warm boot), skip eager `.xpso` pre-creation (T-051: ~9 GB `kgsl` RAM saved), upstream `#757` lock-free shared-memory fast path (T-053), upstream `#763` bulk Type-0 register writes (T-054), per-draw timer gating (T-055: −4.8 ms bridge / ~−9 ms boss CP).
+- **GPU, Shaders & Tiling:** non-uniform shared-memory indexing (T-044: −2.0 ms), PS texture-fetch sign specialization (T-050: −3.1 ms), VS+PS fast multiply + native `OpDot` (T-052: −5.8 ms), cross-aspect EDRAM transfer skip (T-060: −2.4 ms bridge / ~−5 ms boss), phase-locked 30 FPS swap pacer (T-061: eliminates 60↔30 FPS judder), **self-verifying CPU screen-bounds tile culling (`vulkan_tile_bounds_mode = 1`, T-064: −3.1 ms bridge GPU, −1,076 to −4,097 draws/f)**, and **hazard-free vertex/index upload hoisting (`vulkan_hoist_shm_uploads = true`, T-065: −1.5 ms bridge GPU, −1.94 ms `def_exec`, `#79 → #39` render passes/f)**.
 - **Cumulative SDK patch:** all SDK changes are synced in `patches/rexglue-runtime-patches.patch`.
 
-### Optional Future Work (Deferred Past M3)
-- Hitch reduction (upstream `#788` async pipeline pre-warm / `#753` sparse binding) and Chapter 2+ manifest thunks as playthrough progresses further.
-- Targeted direct host resolve (`Step 3.4` in `PLAN_THOR_30FPS_V5.md`) if pushing heavy combat closer to 30 FPS later.
+### Known Minor Visual Quirks & Optional Future Work
+- **Cutscenes (minor, gameplay unaffected):** Occasional right-half dark-grey overlay flicker during camera takeovers/cutscenes (associated with `vulkan_tile_bounds_mode = 1`), and a brief black blob around GRNDL-1 as it rises from the floor in its intro cutscene.
+- **Optional future work:** Targeted direct host resolve (`T-066`) if pushing heavy scenes even closer to locked 30 FPS, hitch reduction (upstream `#788` / `#753`), and Chapter 2+ manifest thunks as playthrough progresses further.
 
 ## Layout
 | Path | Contents |
@@ -57,7 +54,7 @@ Measured in a **27-minute sustained Smart-fan playtest** (`Run 103co`, `R103cn-p
 | Need | Command |
 |---|---|
 | Undo uncommitted SDK edits | `git -C sdk/rexglue-sdk checkout -- . && git -C sdk/rexglue-sdk clean -fd` |
-| Roll back to the M3 validated milestone | `git reset --hard m3-thor-30-20fps` and `git -C sdk/rexglue-sdk reset --hard m3-thor-30-20fps` |
+| Roll back to the M3 validated milestone | `git reset --hard m3-thor-validated` and `git -C sdk/rexglue-sdk reset --hard m3-thor-validated` |
 | Roll the SDK back to the handoff state | `git -C sdk/rexglue-sdk reset --hard snapshot-run102` |
 | Roll the project docs/src back | `git reset --hard snapshot-run102` |
 | Rebuild + redeploy after a rollback | `.clinerules/20-build-deploy.md` |

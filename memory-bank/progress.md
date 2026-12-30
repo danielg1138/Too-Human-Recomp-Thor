@@ -11,7 +11,7 @@
 | Plan v5 Phase 2 (Probe 2.2 trivial PS, Counter 2.3 VS tfetch signs, conditional VS `9C5C` spec) | ✅ Done (Runs 103cf–103cg: `vs_tex_draws=0.0/f` closed VS tfetch; Probe 2.2 proved 5.26 ms remaining Main-RT PS shader cost) |
 | Plan v5 Phase 3 (RT copy: non-guest-depth `xfer` skip T-060, Smart-fan playtest) | ✅ Done (`R103cm-xfer2-on`: `vulkan_xfer_skip_cross_aspect=2` default on; T-036 retired `0`; bridge `33.5 ms` / `94.8% <=34ms`, boss `44.9 ms` GPU / `28.9 ms` CP) |
 | Plan v5 Phase 4 (conditional CP) | ⏭️ Skipped (boss CP already `28.9 ms`!) |
-| Plan v5 Phase 5 (30/20 FPS pacing + M3 validation + Audit 12-29) | 🟡 **Current focus** (**T-064 v2 default on `R103ct-tilebounds2`**: bridge `30.5 ms` / `96.4% <=34 ms`; next: **T-065** vertex upload hoisting) |
+| Plan v5 Phase 5 (30/20 FPS pacing + M3 validation + Audit 12-29) | ✅ **Done (`m3-thor-validated`, `R103cw-m3-final`)** — T-064 v2 + T-065 default on: bridge `29.0 ms` GPU (`33.3/33.3 ms`), Tram/GRNDL-1 playtest **`98.6% <=34 ms` expl**, **`98.2% <=50 ms` heavy** (`62.3% <=34 ms`), worst 10 s **`21.4 fps`** |
 | Plan v5 Phase 6 (optional polish: `#788`/`#753` hitches, Ch. 2+ thunks) | Optional future work |
 
 ## What works (confirmed)
@@ -111,3 +111,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-062 / Run 103cp | Audit 12-29 Step 1 (`R103cp-tilecnt`): **`H-TILE1` confirmed** (`ext=2,045/f`, `draws pred_run=4,167/f` = 96.4% of bridge draws, `pred_skip=8/f`); `#757` fast-path stamp fixed (`hz_sub=2.9–5.3/f`) | `run-103cp` (both repos) |
 | T-063 / Run 103cq | Audit 12-29 Step 2 (**Probe**, reverted; patch archived): **`H-TILE2` confirmed** (`max_x=632` skipped 2,045/f Tile-2 draws: **−10.6 ms GPU @ 680**, **−7.9 ms CP**, `p50/p90 = 33.3/33.3 ms`) | `run-103cq` |
 | T-064 / Runs 103cr–103ct | Audit 12-29 Step 3 (**`R103ct-tilebounds2`**, `vulkan_tile_bounds_mode = 1` default): self-verifying CPU screen bounds + cutscene-quad guard + behind-camera culling — bridge **−1,076 draws/f**, **30.5 ms GPU** (−3.1 ms), **18.7 ms CP**, **`96.4% <=34 ms`** (`1%_low 33.5 ms`); tram/GRNDL-1/Aesir City validated | `run-103ct` (both repos) |
+| T-065 / Runs 103cu–103cw | Audit 12-29 Step 4 (**`R103cw-m3-final`**, `vulkan_hoist_shm_uploads = true` default): hazard-free vertex/index upload hoisting ahead of `CmdVkBeginRendering`/`CmdVkBeginRenderPass` — bridge **−1.5 ms GPU (`29.0 ms`)**, **−1.94 ms `def_exec`**, `#79 → #39` RPs (`42p → 7p` Main RT). Tram/GRNDL-1 playtest (`103cv`) passed all §7 M3 bars (`98.6% <=34 ms` expl, `98.2% <=50 ms` heavy, `21.4 fps` worst 10 s); default smoke (`103cw`) clean | `run-103cw` / `m3-thor-validated` (both repos) |

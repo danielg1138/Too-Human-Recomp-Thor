@@ -1519,7 +1519,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..0cad28e 100644
+index a744375..a6584b5 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -2322,7 +2322,7 @@ index a744375..0cad28e 100644
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103cu-hoist-up date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103cw-m3-final date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
@@ -12159,7 +12159,7 @@ index 0298f06..78b848d 100644
 +
  }  // namespace rex::graphics::vulkan
 diff --git a/src/graphics/vulkan/shared_memory.cpp b/src/graphics/vulkan/shared_memory.cpp
-index 6788214..db1c4f7 100644
+index 6788214..80ae5de 100644
 --- a/src/graphics/vulkan/shared_memory.cpp
 +++ b/src/graphics/vulkan/shared_memory.cpp
 @@ -19,6 +19,9 @@
@@ -12177,7 +12177,7 @@ index 6788214..db1c4f7 100644
      .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
  
 +REXCVAR_DEFINE_BOOL(
-+    vulkan_hoist_shm_uploads, false, "GPU/Vulkan",
++    vulkan_hoist_shm_uploads, true, "GPU/Vulkan",
 +    "T-065 (Audit 12-29): hoist hazard-free vertex/index shared-memory copies ahead of the open "
 +    "VkRenderPass to avoid mid-pass splits without widening")
 +    .lifecycle(rex::cvar::Lifecycle::kHotReload);
