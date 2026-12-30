@@ -1,8 +1,8 @@
 # Active Context (update after every run)
 
 **As of:** 2026-12-29. Synced to [PLAN_THOR_30FPS_V5.md](docs/PLAN_THOR_30FPS_V5.md) + expedited 30 FPS exploration / 20 FPS combat target. Old run-by-run notes are in `RUN_LOG.md` and git history.
-**Last completed runs:** Run 103cp (T-062 `H-TILE1` confirmed: `ext=2,045/f`), **Run 103cq (Probe T-063, reverted; patch archived):** **`H-TILE2` CONFIRMED** — returning `max_x=632` skipped 100% of bounded Tile-2 draws (`4,305 → 2,260 d/f`, `pred_skip 8 → 2,053/f`), cutting bridge GPU **`33.7 → 23.1 ms @ 680` (−10.6 ms ceiling!)** and CP `rest+def_exec` **`21.3 → 13.4 ms` (−7.9 ms!)**. `H-TILE3` answered: Tile-2-only skip.
-**Deployed APK on Thor:** probe was run (`R103cq-probe-tilebounds`), reverted in SDK — reinstall non-probe APK or build T-064 next.
+**Last completed runs:** Run 103cq (Probe T-063 `H-TILE2` confirmed: −10.6 ms GPU ceiling), **Run 103cr (T-064 `R103cr-tilebounds`, `toohuman_179.log`):** In-launch A/B `vulkan_tile_bounds_mode=0,1` — **1,064 draws/f skipped**, bridge GPU **`33.4 → 30.3 ms` (−3.1 ms!)**, CP **`19.8 → 18.8 ms` (−1.0 ms!)**, **`<=34 ms` `94.7% → 97.5%`**, 99.95% AABB cache hit, 11 VS auto-verified (`9C5C`/`D729` `2mat=1`), screenshots visually clean.
+**Deployed APK on Thor:** `R103cr-tilebounds` (`vulkan_tile_bounds_mode = 0` default, ready for multi-area playtest with `= 1`).
 
 ## Where we are (2026-12-26, SLOW `sched_boost = 0`, `gmhz = 680`)
 - **Targets (Plan v5):** Stable 30 FPS requires **GPU ≤ ~32 ms** and **CP busy ≤ ~30 ms** (≥ 95% frames ≤ 34 ms). A 20 FPS boss fallback requires **GPU ≤ ~48 ms** and **CP busy ≤ ~48 ms** (boss CP `41.1 ms` is already under 48 ms).
@@ -27,7 +27,7 @@ GPU-first path to stable 30 FPS (sits alongside `PLAN_THOR_30FPS_V4.md`). Save p
 - **Phase 2:** ✅ Done (Counter 2.3 `vs_tex_draws = 0.0/f` closed Phase 2.3 VS tfetch spec; Probe 2.2 trivial PS proved only `5.26 ms` of Main-RT PS shader cost remains vs `12.32 ms` VS + raster/MSAA fill).
 - **Phase 3 (done for 30/20 target):** (3.0–3.2) ✅ Done (`run-103ch`/`103ci`); (3.3) T-036 retired to `0` (`H-T31b` streamed-vertex corruption confirmed in `103cl`/`103cm`); (3.5/T-060) ✅ **`vulkan_xfer_skip_cross_aspect = 2` default on (`R103cm-xfer2-on`)** — bridge `33.5 ms` GPU (`p50/p90 33.2/34.0`, `94.8% <=34 ms`), interior `30.2–31.6 ms`, boss `44.9 ms` GPU / `28.9 ms` CP (`p50/p90 49.7/50.5`), Cyberspace `25.0 ms`; (3.4 direct host resolve deferred).
 - **Phase 4:** Deferred (boss CP `28.9 ms` is already well under both 30 ms and 48 ms!).
-- **Phase 5 (M3):** 🟡 **Partly met (`m3-thor-30-20fps` rollback tag)** — audited in `docs/AUDIT_2026_12_29.md`. (Step 1) ✅ **T-062** confirmed `H-TILE1`; (Step 2) ✅ **Probe T-063** confirmed `H-TILE2` (**−10.6 ms GPU / −7.9 ms CP** Tile-2 ceiling!). **(Step 3, next):** **T-064** real screen bounds for `EVENT_WRITE_EXT` (Option A conservative CPU bounds, default off) → **T-065** vertex upload hoisting → **T-066** 4-resolve direct resolve → re-run M3 validation.
+- **Phase 5 (M3):** 🟡 **Partly met (`m3-thor-30-20fps` rollback tag)** — audited in `docs/AUDIT_2026_12_29.md`. (Step 1) ✅ T-062; (Step 2) ✅ Probe T-063; **(Step 3) 🟢 T-064 A/B PASSED (`run-103cr`: −3.1 ms GPU, −1.0 ms CP, 97.5% `<=34 ms`, clean shots; awaiting user multi-area playtest with `vulkan_tile_bounds_mode = 1` before defaulting on!)** → optional Step 4 (`T-065`) / Step 5 (`T-066`) → re-run M3 validation.
 
 ## Shader findings (Runs 103bp–103cb)
 - Main RT (bridge): 3,234 draws/f, 2.11 M vertices/f; VS `9C5C` + `D729` = 80 % of draws (967 / 525 driver instr, util 100 %); **0 draws use a scratch or labeled VS**. Top PS `CCE0` / `CBBE` (37 % of draws): ~2,800 driver instr before T-050/T-052.

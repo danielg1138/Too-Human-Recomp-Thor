@@ -1519,7 +1519,7 @@ index a1b4dad..7642d88 100644
    // Resolve relative paths
    auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index a744375..3577ec9 100644
+index a744375..b3715ec 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -12,8 +12,23 @@
@@ -1546,7 +1546,7 @@ index a744375..3577ec9 100644
  
  #include <fmt/format.h>
  
-@@ -21,6 +36,7 @@
+@@ -21,9 +36,12 @@
  #include <rex/dbg.h>
  #include <rex/perf/counter.h>
  #include <rex/chrono/clock.h>
@@ -1554,7 +1554,12 @@ index a744375..3577ec9 100644
  #include <rex/graphics/command_processor.h>
  #include <rex/graphics/flags.h>
  #include <rex/graphics/graphics_system.h>
-@@ -37,7 +53,26 @@
++#include <rex/graphics/pipeline/shader/interpreter.h>
++#include <rex/graphics/pipeline/shader/shader.h>
+ #include <rex/graphics/pipeline/texture/info.h>
+ #include <rex/graphics/sampler_info.h>
+ #include <rex/graphics/xenos.h>
+@@ -37,7 +55,31 @@
  
  REXCVAR_DEFINE_BOOL(vsync, true, "GPU", "Enable vertical sync");
  
@@ -1562,6 +1567,11 @@ index a744375..3577ec9 100644
 +REXCVAR_DEFINE_INT32(
 +    gpu_frame_pace_fps, 30, "GPU",
 +    "T-061 (Phase 5.1): minimum swap-to-swap frame pacing target in FPS (0 = off, 30 = even 33.33ms)")
++    .lifecycle(rex::cvar::Lifecycle::kHotReload);
++
++REXCVAR_DEFINE_INT32(
++    vulkan_tile_bounds_mode, 0, "GPU",
++    "T-064 (Audit 12-29): conservative CPU screen bounds for EVENT_WRITE_EXT (0 = off, 1 = on)")
 +    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 +
 +REXCVAR_DEFINE_BOOL(gpu_coarse_timers, true, "GPU",
@@ -1582,7 +1592,7 @@ index a744375..3577ec9 100644
                      "Refresh page-valid state from GPU-written memory at frame end. "
                      "Disable for minor CPU overhead reduction, but may break memory coherency.")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
-@@ -80,12 +115,303 @@ REXCVAR_DEFINE_BOOL(async_shader_compilation, true, "GPU",
+@@ -80,12 +122,313 @@ REXCVAR_DEFINE_BOOL(async_shader_compilation, true, "GPU",
                      "pipelines are being prepared.")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
  
@@ -1724,6 +1734,7 @@ index a744375..3577ec9 100644
 +void PortVblLogWindow(float f_count);
 +void PortDcbLogWindow(float f_count);  // T-026, vulkan/deferred_command_buffer.cpp
 +void PortShmSplitLogWindow(float f_count);  // T-030, vulkan/command_processor.cpp
++uint32_t PortShmPageInvalGenRange(uint32_t phys_start, uint32_t byte_len);  // T-064
 +// T-062 (Audit 2026-12-29): predicated-tiling packet counters (CP thread only).
 +static uint64_t s_port_tile_ext = 0;
 +static uint64_t s_port_tile_bmask = 0;
@@ -1735,6 +1746,15 @@ index a744375..3577ec9 100644
 +static uint64_t s_port_tile_draw_unpred = 0;
 +static uint64_t s_port_tile_bsel_or = 0;
 +static uint64_t s_port_tile_bmask_and = UINT64_MAX;
++// T-064: screen-bounds estimator stats (CP thread only).
++static uint64_t s_port_tb_ok = 0;
++static uint64_t s_port_tb_left = 0;
++static uint64_t s_port_tb_fb_shader = 0;
++static uint64_t s_port_tb_fb_near = 0;
++static uint64_t s_port_tb_fb_dyn = 0;
++static uint64_t s_port_tb_fb_state = 0;
++static uint64_t s_port_tb_aabb_hit = 0;
++static uint64_t s_port_tb_aabb_miss = 0;
 +std::atomic<uint64_t> g_port_perf_cp_idle_us{0};
 +std::atomic<uint64_t> g_port_perf_memexport_draws{0};
 +std::atomic<uint64_t> g_port_perf_memexport_full{0};
@@ -1886,7 +1906,7 @@ index a744375..3577ec9 100644
  ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
    if (value == "fast") {
      return ReadbackResolveMode::kFast;
-@@ -99,6 +425,409 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
+@@ -99,6 +442,409 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
    return ReadbackResolveMode::kDisabled;
  }
  
@@ -2296,16 +2316,16 @@ index a744375..3577ec9 100644
  }  // namespace
  
  CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
-@@ -116,6 +845,8 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
+@@ -116,6 +862,8 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
  CommandProcessor::~CommandProcessor() = default;
  
  bool CommandProcessor::Initialize() {
-+  REXGPU_INFO("[port-build] build_tag=R103cp-tilecnt date={} time={} up_telem={}", __DATE__,
++  REXGPU_INFO("[port-build] build_tag=R103cr-tilebounds date={} time={} up_telem={}", __DATE__,
 +              __TIME__, PORT_UPLOAD_TELEMETRY);
    // Initialize the gamma ramps to their default (linear) values - taken from
    // what games set when starting with the sRGB (return value 1)
    // VdGetCurrentDisplayGamma.
-@@ -211,17 +942,19 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -211,17 +959,19 @@ void CommandProcessor::WorkerThreadMain() {
      }
  
      uint32_t write_ptr_index = write_ptr_index_.load();
@@ -2328,7 +2348,7 @@ index a744375..3577ec9 100644
            rex::thread::Wait(write_ptr_index_event_.get(), true,
                              std::chrono::milliseconds(wait_time_ms));
          }
-@@ -230,22 +963,34 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -230,22 +980,34 @@ void CommandProcessor::WorkerThreadMain() {
          loop_count++;
          write_ptr_index = write_ptr_index_.load();
        } while (worker_running_ && pending_fns_.empty() &&
@@ -2372,7 +2392,7 @@ index a744375..3577ec9 100644
      }
  
      // FIXME: We're supposed to process the WAIT_UNTIL register at this point,
-@@ -312,12 +1057,16 @@ bool CommandProcessor::SetupContext() {
+@@ -312,12 +1074,16 @@ bool CommandProcessor::SetupContext() {
  void CommandProcessor::ShutdownContext() {}
  
  void CommandProcessor::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
@@ -2389,7 +2409,7 @@ index a744375..3577ec9 100644
    // CP_RB_RPTR_ADDR Ring Buffer Read Pointer Address 0x70C
    // ptr = RB_RPTR_ADDR, pointer to write back the address to.
    read_ptr_writeback_ptr_ = ptr;
-@@ -614,27 +1363,36 @@ void CommandProcessor::ReturnFromWait() {}
+@@ -614,27 +1380,36 @@ void CommandProcessor::ReturnFromWait() {}
  
  uint32_t CommandProcessor::ExecutePrimaryBuffer(uint32_t read_index, uint32_t write_index) {
    SCOPE_profile_cpu_f("gpu");
@@ -2433,7 +2453,7 @@ index a744375..3577ec9 100644
  
    // Execute commands!
    memory::RingBuffer reader(memory_->TranslatePhysical(ptr), count * sizeof(uint32_t));
-@@ -643,20 +1401,20 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
+@@ -643,20 +1418,20 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
      if (!ExecutePacket(&reader)) {
        // Return up a level if we encounter a bad packet.
        REXGPU_ERROR("**** INDIRECT RINGBUFFER: Failed to execute packet.");
@@ -2456,7 +2476,7 @@ index a744375..3577ec9 100644
        break;
      }
    } while (reader.read_count());
-@@ -674,10 +1432,16 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
+@@ -674,10 +1449,16 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
    }
  
    switch (packet_type) {
@@ -2475,7 +2495,7 @@ index a744375..3577ec9 100644
      case 0x02:
        return ExecutePacketType2(reader, packet);
      case 0x03:
-@@ -695,13 +1459,22 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
+@@ -695,13 +1476,22 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
  
    uint32_t count = ((packet >> 16) & 0x3FFF) + 1;
    if (reader->read_count() < count * sizeof(uint32_t)) {
@@ -2501,7 +2521,7 @@ index a744375..3577ec9 100644
    for (uint32_t m = 0; m < count; m++) {
      uint32_t reg_data = reader->ReadAndSwap<uint32_t>();
      uint32_t target_index = write_one_reg ? base_index : base_index + m;
-@@ -714,6 +1487,15 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
+@@ -714,6 +1504,15 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
  bool CommandProcessor::ExecutePacketType1(memory::RingBuffer* reader, uint32_t packet) {
    // Type-1 packet.
    // Contains two registers of data. Type-0 should be more common.
@@ -2517,7 +2537,7 @@ index a744375..3577ec9 100644
    uint32_t reg_index_1 = packet & 0x7FF;
    uint32_t reg_index_2 = (packet >> 11) & 0x7FF;
    uint32_t reg_data_1 = reader->ReadAndSwap<uint32_t>();
-@@ -736,20 +1518,46 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -736,20 +1535,46 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
    auto data_start_offset = reader->read_offset();
  
    if (reader->read_count() < count * sizeof(uint32_t)) {
@@ -2567,7 +2587,7 @@ index a744375..3577ec9 100644
    }
  
    bool result = false;
-@@ -760,19 +1568,30 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -760,19 +1585,30 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      case PM4_NOP:
        result = ExecutePacketType3_NOP(reader, packet, count);
        break;
@@ -2602,7 +2622,7 @@ index a744375..3577ec9 100644
      case PM4_REG_RMW:
        result = ExecutePacketType3_REG_RMW(reader, packet, count);
        break;
-@@ -797,24 +1616,42 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -797,24 +1633,42 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      case PM4_EVENT_WRITE_ZPD:
        result = ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
        break;
@@ -2651,7 +2671,7 @@ index a744375..3577ec9 100644
      case PM4_IM_LOAD:
        result = ExecutePacketType3_IM_LOAD(reader, packet, count);
        break;
-@@ -831,21 +1668,25 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -831,21 +1685,25 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
      case PM4_SET_BIN_MASK_LO: {
        uint32_t value = reader->ReadAndSwap<uint32_t>();
        bin_mask_ = (bin_mask_ & 0xFFFFFFFF00000000ull) | value;
@@ -2677,7 +2697,7 @@ index a744375..3577ec9 100644
        result = true;
      } break;
      case PM4_SET_BIN_MASK: {
-@@ -853,6 +1694,7 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -853,6 +1711,7 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
        uint64_t val_hi = reader->ReadAndSwap<uint32_t>();
        uint64_t val_lo = reader->ReadAndSwap<uint32_t>();
        bin_mask_ = (val_hi << 32) | val_lo;
@@ -2685,7 +2705,7 @@ index a744375..3577ec9 100644
        result = true;
      } break;
      case PM4_SET_BIN_SELECT: {
-@@ -860,6 +1702,7 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -860,6 +1719,7 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
        uint64_t val_hi = reader->ReadAndSwap<uint32_t>();
        uint64_t val_lo = reader->ReadAndSwap<uint32_t>();
        bin_select_ = (val_hi << 32) | val_lo;
@@ -2693,7 +2713,7 @@ index a744375..3577ec9 100644
        result = true;
      } break;
      case PM4_CONTEXT_UPDATE: {
-@@ -881,8 +1724,8 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
+@@ -881,8 +1741,8 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
  
      default:
        REXGPU_INFO("Unimplemented GPU OPCODE: 0x{:02X}\t\tCOUNT: {}\n", opcode, count);
@@ -2703,7 +2723,7 @@ index a744375..3577ec9 100644
        break;
    }
  
-@@ -913,9 +1756,15 @@ bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader, uint32
+@@ -913,9 +1773,15 @@ bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader, uint32
  bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader, uint32_t packet,
                                                      uint32_t count) {
    SCOPE_profile_cpu_f("gpu");
@@ -2719,7 +2739,7 @@ index a744375..3577ec9 100644
    for (int n = 0; n < 6; n++) {
      if (cpu_mask & (1 << n)) {
        if (graphics_system_) {
-@@ -958,6 +1807,375 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
+@@ -958,6 +1824,392 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
    uint32_t frontbuffer_height = reader->ReadAndSwap<uint32_t>();
    reader->AdvanceRead((count - 4) * sizeof(uint32_t));
  
@@ -3040,6 +3060,23 @@ index a744375..3577ec9 100644
 +              std::exchange(s_port_tile_draw_unpred, 0) / fc,
 +              std::exchange(s_port_tile_bsel_or, 0),
 +              std::exchange(s_port_tile_bmask_and, UINT64_MAX));
++          if (REXCVAR_GET(vulkan_tile_bounds_mode) > 0) {
++            REXGPU_INFO(
++                "[port-perf-tile-bounds] ok={:.1f}/f left_only={:.1f}/f | "
++                "fb[shader={:.1f} near={:.1f} dyn={:.1f} state={:.1f}] | "
++                "aabb[hit={:.1f} miss={:.1f}]",
++                std::exchange(s_port_tb_ok, 0) / fc,
++                std::exchange(s_port_tb_left, 0) / fc,
++                std::exchange(s_port_tb_fb_shader, 0) / fc,
++                std::exchange(s_port_tb_fb_near, 0) / fc,
++                std::exchange(s_port_tb_fb_dyn, 0) / fc,
++                std::exchange(s_port_tb_fb_state, 0) / fc,
++                std::exchange(s_port_tb_aabb_hit, 0) / fc,
++                std::exchange(s_port_tb_aabb_miss, 0) / fc);
++          } else {
++            s_port_tb_ok = s_port_tb_left = s_port_tb_fb_shader = s_port_tb_fb_near = 0;
++            s_port_tb_fb_dyn = s_port_tb_fb_state = s_port_tb_aabb_hit = s_port_tb_aabb_miss = 0;
++          }
 +        }
 +        REXGPU_INFO(
 +            "[port-perf-pkts] pm4={:.1f}ms | ib={:.1f}ms(#{}) draw_pkt={:.1f}ms(#{}) [setup={:.1f} issue={:.1f} (pre={:.1f}[vs={:.1f} ps={:.1f} sub={:.1f}(c={} f={} s={}[of={} no={}] fnc={:.1f} wfn={:.1f} ini={:.1f})] prim={:.1f} tex={:.1f} rt={:.1f} pipe={:.1f} bind={:.1f} draw={:.1f} post={:.1f})] "
@@ -3095,7 +3132,7 @@ index a744375..3577ec9 100644
    IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
  
    ++counter_;
-@@ -989,6 +2207,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -989,6 +2241,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
  
    bool is_memory = (wait_info & 0x10) != 0;
  
@@ -3107,7 +3144,7 @@ index a744375..3577ec9 100644
    bool matched = false;
    do {
      uint32_t value = 0;
-@@ -1030,15 +2253,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1030,15 +2287,15 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
          break;
      }
      if (!matched) {
@@ -3129,7 +3166,7 @@ index a744375..3577ec9 100644
          rex::thread::SyncMemory();
          ReturnFromWait();
  
-@@ -1052,6 +2275,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1052,6 +2309,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
      }
    } while (!matched);
  
@@ -3147,15 +3184,653 @@ index a744375..3577ec9 100644
    return true;
  }
  
-@@ -1220,6 +2454,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
+@@ -1218,8 +2486,624 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
+   return true;
+ }
  
++namespace {
++
++// T-064 (Audit 2026-12-29 Step 3): conservative, self-verifying CPU screen-bounds estimator
++// for PM4_EVENT_WRITE_EXT. Any unrecognized, non-linear, skinned, dynamic, or near-plane-straddling
++// draw falls back to full screen (0..8192) so no geometry can ever disappear.
++struct TileBoundsPosSink : public ShaderInterpreter::ExportSink {
++  bool has_pos = false;
++  bool killed = false;
++  float pos[4] = {};
++  void Reset() {
++    has_pos = false;
++    killed = false;
++    pos[0] = pos[1] = pos[2] = pos[3] = 0.0f;
++  }
++  void Export(ucode::ExportRegister export_register, const float* value,
++              uint32_t value_mask) override {
++    if (export_register == ucode::ExportRegister::kVSPosition) {
++      for (int i = 0; i < 4; ++i) {
++        if (value_mask & (1u << i)) pos[i] = value[i];
++      }
++      if ((value_mask & 0b1011) == 0b1011) has_pos = true;
++    } else if (export_register == ucode::ExportRegister::kVSPointSizeEdgeFlagKillVertex) {
++      if ((value_mask & 0b0100) &&
++          (rex::memory::Reinterpret<uint32_t>(value[2]) & ~(UINT32_C(1) << 31))) {
++        killed = true;
++      }
++    }
++  }
++};
++
++inline float TileBoundsHalfToFloat(uint16_t h) {
++  const uint32_t sign = uint32_t(h >> 15) << 31;
++  const uint32_t exp = (h >> 10) & 0x1Fu;
++  const uint32_t mant = h & 0x3FFu;
++  uint32_t f;
++  if (exp == 0) {
++    if (mant == 0) {
++      f = sign;
++    } else {
++      uint32_t m = mant;
++      uint32_t e = 127 - 14;
++      while ((m & 0x400u) == 0) {
++        m <<= 1;
++        --e;
++      }
++      f = sign | (e << 23) | ((m & 0x3FFu) << 13);
++    }
++  } else if (exp == 31) {
++    f = sign | 0x7F800000u | (mant << 13);
++  } else {
++    f = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
++  }
++  float out;
++  std::memcpy(&out, &f, sizeof(out));
++  return out;
++}
++
++inline bool TileBoundsUnpackPos(const uint32_t* phys_dwords, uint32_t buf_base_dw,
++                                uint32_t buf_size_dw, uint32_t vtx_idx, uint32_t stride_dw,
++                                int32_t offset_dw, xenos::VertexFormat fmt, xenos::Endian endian,
++                                float out_xyz[3]) {
++  const int64_t dw0 = int64_t(buf_base_dw) + int64_t(vtx_idx) * int64_t(stride_dw) + offset_dw;
++  const uint32_t need = (fmt == xenos::VertexFormat::k_16_16_16_16_FLOAT) ? 2u : 3u;
++  if (dw0 < int64_t(buf_base_dw) ||
++      uint64_t(dw0) + need > uint64_t(buf_base_dw) + uint64_t(buf_size_dw) ||
++      uint64_t(dw0) + need > (0x20000000ull >> 2)) {
++    return false;
++  }
++  if (fmt == xenos::VertexFormat::k_32_32_32_FLOAT ||
++      fmt == xenos::VertexFormat::k_32_32_32_32_FLOAT) {
++    for (int i = 0; i < 3; ++i) {
++      uint32_t w = xenos::GpuSwap(phys_dwords[dw0 + i], endian);
++      std::memcpy(&out_xyz[i], &w, sizeof(float));
++    }
++    return std::isfinite(out_xyz[0]) && std::isfinite(out_xyz[1]) && std::isfinite(out_xyz[2]);
++  }
++  if (fmt == xenos::VertexFormat::k_16_16_16_16_FLOAT) {
++    uint32_t w0 = xenos::GpuSwap(phys_dwords[dw0 + 0], endian);
++    uint32_t w1 = xenos::GpuSwap(phys_dwords[dw0 + 1], endian);
++    out_xyz[0] = TileBoundsHalfToFloat(uint16_t(w0 & 0xFFFFu));
++    out_xyz[1] = TileBoundsHalfToFloat(uint16_t(w0 >> 16));
++    out_xyz[2] = TileBoundsHalfToFloat(uint16_t(w1 & 0xFFFFu));
++    return std::isfinite(out_xyz[0]) && std::isfinite(out_xyz[1]) && std::isfinite(out_xyz[2]);
++  }
++  return false;
++}
++
++struct TileMat4 {
++  // Always stored row-major: out[r] = m[r][0]*x + m[r][1]*y + m[r][2]*z + m[r][3]*w
++  float m[4][4];
++};
++
++inline void TileMat4Load(const RegisterFile& regs, uint32_t vs_const_base, uint32_t vs_const_size,
++                         uint16_t c_idx, bool row_major, TileMat4& out) {
++  for (int i = 0; i < 4; ++i) {
++    float c[4] = {};
++    uint32_t idx = uint32_t(c_idx) + uint32_t(i);
++    if (idx <= vs_const_size && (idx + vs_const_base) < 512) {
++      std::memcpy(c, &regs[XE_GPU_REG_SHADER_CONSTANT_000_X + 4 * (idx + vs_const_base)],
++                  sizeof(c));
++    }
++    if (row_major) {
++      for (int j = 0; j < 4; ++j) out.m[i][j] = c[j];
++    } else {
++      for (int j = 0; j < 4; ++j) out.m[j][i] = c[j];
++    }
++  }
++}
++
++inline TileMat4 TileMat4Mul(const TileMat4& a, const TileMat4& b) {
++  TileMat4 r{};
++  for (int i = 0; i < 4; ++i) {
++    for (int j = 0; j < 4; ++j) {
++      r.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j] +
++                  a.m[i][3] * b.m[3][j];
++    }
++  }
++  return r;
++}
++
++inline void TileMat4Transform(const TileMat4& m, float x, float y, float z, float out[4]) {
++  for (int r = 0; r < 4; ++r) {
++    out[r] = m.m[r][0] * x + m.m[r][1] * y + m.m[r][2] * z + m.m[r][3];
++  }
++}
++
++inline bool TileMat4MatchSamples(const TileMat4& m, const float p[][3], const float q[][4], int n) {
++  for (int i = 0; i < n; ++i) {
++    float t[4];
++    TileMat4Transform(m, p[i][0], p[i][1], p[i][2], t);
++    for (int c = 0; c < 4; ++c) {
++      float tol = 1e-3f * (1.0f + std::fabs(q[i][c]));
++      if (!std::isfinite(t[c]) || std::fabs(t[c] - q[i][c]) > tol) {
++        return false;
++      }
++    }
++  }
++  return true;
++}
++
++struct TileShaderInfo {
++  enum State : uint8_t { kPending = 0, kCandidate = 1, kVerified = 2, kFallback = 3 };
++  State state = kPending;
++  uint32_t fetch_constant = 0;
++  uint32_t stride_words = 0;
++  int32_t pos_offset_words = 0;
++  xenos::VertexFormat pos_format = xenos::VertexFormat::kUndefined;
++  bool is_two_matrix = false;
++  uint16_t mat1_base = 0;
++  uint16_t mat2_base = 0;
++  bool mat1_row_major = true;
++  bool mat2_row_major = true;
++  uint8_t verify_count = 0;
++};
++
++struct TileAabbKey {
++  uint32_t vb_addr_dw;
++  uint32_t vb_size_dw;
++  uint32_t stride_dw;
++  int32_t offset_dw;
++  uint32_t fmt;
++  uint32_t ib_addr;
++  uint32_t num_indices;
++  uint32_t index_offset;
++  uint32_t min_idx;
++  uint32_t max_idx;
++  bool operator==(const TileAabbKey& o) const {
++    return std::memcmp(this, &o, sizeof(*this)) == 0;
++  }
++};
++
++struct TileAabbKeyHash {
++  size_t operator()(const TileAabbKey& k) const {
++    uint64_t h = 14695981039346656037ull;
++    const uint32_t* p = reinterpret_cast<const uint32_t*>(&k);
++    for (size_t i = 0; i < sizeof(k) / 4; ++i) {
++      h ^= p[i];
++      h *= 1099511628211ull;
++    }
++    return size_t(h);
++  }
++};
++
++struct TileAabbEntry {
++  float min_xyz[3];
++  float max_xyz[3];
++  uint32_t page_gen = 0;
++  uint8_t invalidations = 0;
++  bool dynamic = false;
++  bool valid = false;
++};
++
++static std::unordered_map<uint64_t, TileShaderInfo> s_tile_shaders;
++static std::unordered_map<TileAabbKey, TileAabbEntry, TileAabbKeyHash> s_tile_aabbs;
++
++inline uint32_t TileReadIndex(const void* ib, bool is_16, xenos::Endian endian, uint32_t i,
++                              uint32_t dma_words) {
++  if (!ib) return i;
++  if (i >= dma_words) return 0;
++  uint32_t v = is_16 ? uint32_t(reinterpret_cast<const uint16_t*>(ib)[i])
++                     : reinterpret_cast<const uint32_t*>(ib)[i];
++  return xenos::GpuSwap(v, endian) & 0xFFFFFFu;
++}
++
++bool TryComputeTileScreenBounds(const RegisterFile& regs, const memory::Memory& mem,
++                                const Shader* vs, uint16_t out_extents[6]) {
++  auto vgt_draw_initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
++  if (!vgt_draw_initiator.num_indices) {
++    ++s_port_tb_fb_state;
++    return false;
++  }
++  if (vgt_draw_initiator.source_select != xenos::SourceSelect::kDMA &&
++      vgt_draw_initiator.source_select != xenos::SourceSelect::kAutoIndex) {
++    ++s_port_tb_fb_state;
++    return false;
++  }
++  // Only handle standard polygon primitives (skip points, lines, rects, tessellation).
++  switch (vgt_draw_initiator.prim_type) {
++    case xenos::PrimitiveType::kTriangleList:
++    case xenos::PrimitiveType::kTriangleFan:
++    case xenos::PrimitiveType::kTriangleStrip:
++    case xenos::PrimitiveType::kQuadList:
++      break;
++    default:
++      ++s_port_tb_fb_state;
++      return false;
++  }
++  if (xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type) &&
++      regs.Get<reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
++          xenos::VGTOutputPath::kTessellationEnable) {
++    ++s_port_tb_fb_state;
++    return false;
++  }
++  auto pa_cl_clip_cntl = regs.Get<reg::PA_CL_CLIP_CNTL>();
++  auto pa_cl_vte_cntl = regs.Get<reg::PA_CL_VTE_CNTL>();
++  if (pa_cl_clip_cntl.clip_disable || pa_cl_vte_cntl.vtx_xy_fmt ||
++      !pa_cl_vte_cntl.vport_x_scale_ena || !pa_cl_vte_cntl.vport_y_scale_ena) {
++    ++s_port_tb_fb_state;
++    return false;
++  }
++  if (!vs || !vs->is_ucode_analyzed()) {
++    ++s_port_tb_fb_shader;
++    return false;
++  }
++
++  // 1. Lookup or auto-discover shader matrix transform.
++  TileShaderInfo& sinfo = s_tile_shaders[vs->ucode_data_hash()];
++  if (sinfo.state == TileShaderInfo::kFallback) {
++    ++s_port_tb_fb_shader;
++    return false;
++  }
++  if (sinfo.state == TileShaderInfo::kPending) {
++    const auto& crm = vs->constant_register_map();
++    if (crm.float_dynamic_addressing || !vs->texture_bindings().empty() ||
++        !ShaderInterpreter::CanInterpretShader(*vs)) {
++      sinfo.state = TileShaderInfo::kFallback;
++      REXGPU_INFO("[port-tile-bounds-vs] hash={:016X} status=fallback(dyn_or_tex)",
++                  vs->ucode_data_hash());
++      ++s_port_tb_fb_shader;
++      return false;
++    }
++    bool found_pos = false;
++    for (const auto& vb : vs->vertex_bindings()) {
++      for (const auto& attr : vb.attributes) {
++        auto fmt = attr.fetch_instr.attributes.data_format;
++        if (fmt == xenos::VertexFormat::k_32_32_32_FLOAT ||
++            fmt == xenos::VertexFormat::k_32_32_32_32_FLOAT ||
++            fmt == xenos::VertexFormat::k_16_16_16_16_FLOAT) {
++          sinfo.fetch_constant = vb.fetch_constant;
++          sinfo.stride_words = attr.fetch_instr.attributes.stride
++                                   ? attr.fetch_instr.attributes.stride
++                                   : vb.stride_words;
++          sinfo.pos_offset_words = attr.fetch_instr.attributes.offset;
++          sinfo.pos_format = fmt;
++          found_pos = true;
++          break;
++        }
++      }
++      if (found_pos) break;
++    }
++    if (!found_pos || !sinfo.stride_words) {
++      sinfo.state = TileShaderInfo::kFallback;
++      REXGPU_INFO("[port-tile-bounds-vs] hash={:016X} status=fallback(no_pos_fmt)",
++                  vs->ucode_data_hash());
++      ++s_port_tb_fb_shader;
++      return false;
++    }
++  }
++
++  xenos::xe_gpu_vertex_fetch_t vf = regs.GetVertexFetch(sinfo.fetch_constant);
++  if (!vf.address || !vf.size) {
++    ++s_port_tb_fb_state;
++    return false;
++  }
++
++  // Index buffer setup.
++  const bool is_dma = (vgt_draw_initiator.source_select == xenos::SourceSelect::kDMA);
++  const bool is_16 = (vgt_draw_initiator.index_size == xenos::IndexFormat::kInt16);
++  auto vgt_dma_size = regs.Get<reg::VGT_DMA_SIZE>();
++  xenos::Endian ib_endian = vgt_dma_size.swap_mode;
++  uint32_t ib_base = 0;
++  const void* ib_ptr = nullptr;
++  if (is_dma) {
++    ib_base = regs[XE_GPU_REG_VGT_DMA_BASE];
++    if (is_16) {
++      if (ib_endian == xenos::Endian::k8in32)
++        ib_endian = xenos::Endian::k8in16;
++      else if (ib_endian == xenos::Endian::k16in32)
++        ib_endian = xenos::Endian::kNone;
++      ib_base &= ~uint32_t(1);
++    } else {
++      ib_base &= ~uint32_t(3);
++    }
++    ib_ptr = mem.TranslatePhysical(ib_base);
++  }
++  auto pa_su_sc_mode_cntl = regs.Get<reg::PA_SU_SC_MODE_CNTL>();
++  const uint32_t reset_idx = regs.Get<reg::VGT_MULTI_PRIM_IB_RESET_INDX>().reset_indx;
++  const uint32_t index_offset = regs.Get<reg::VGT_INDX_OFFSET>().indx_offset;
++  const uint32_t min_idx = regs.Get<reg::VGT_MIN_VTX_INDX>().min_indx;
++  const uint32_t max_idx = regs.Get<reg::VGT_MAX_VTX_INDX>().max_indx;
++  const uint32_t* phys_dwords = reinterpret_cast<const uint32_t*>(mem.physical_membase());
++  auto sq_vs_const = regs.Get<reg::SQ_VS_CONST>(XE_GPU_REG_SQ_VS_CONST);
++
++  auto eval_shader_samples = [&](float out_p[][3], float out_q[][4], int want) -> int {
++    ShaderInterpreter interp(regs, mem);
++    interp.SetShader(*vs);
++    TileBoundsPosSink sink;
++    interp.SetExportSink(&sink);
++    int got = 0;
++    const uint32_t n = vgt_draw_initiator.num_indices;
++    const uint32_t step = std::max(uint32_t(1), n / uint32_t(want * 3));
++    for (uint32_t i = 0; i < n && got < want; i += step) {
++      uint32_t v = TileReadIndex(ib_ptr, is_16, ib_endian, i, vgt_dma_size.num_words);
++      if (is_dma && pa_su_sc_mode_cntl.multi_prim_ib_ena && v == reset_idx) continue;
++      v = std::min(max_idx, std::max(min_idx, (v + index_offset) & 0xFFFFFFu));
++      if (!TileBoundsUnpackPos(phys_dwords, vf.address, vf.size, v, sinfo.stride_words,
++                               sinfo.pos_offset_words, sinfo.pos_format, vf.endian, out_p[got])) {
++        continue;
++      }
++      // Require distinct positions so degenerate vertices don't falsely match.
++      bool dup = false;
++      for (int k = 0; k < got; ++k) {
++        if (std::fabs(out_p[got][0] - out_p[k][0]) + std::fabs(out_p[got][1] - out_p[k][1]) +
++                std::fabs(out_p[got][2] - out_p[k][2]) <
++            1e-4f) {
++          dup = true;
++          break;
++        }
++      }
++      if (dup) continue;
++      sink.Reset();
++      interp.temp_registers()[0] = float(v);
++      interp.Execute();
++      if (!sink.has_pos || sink.killed) continue;
++      std::memcpy(out_q[got], sink.pos, sizeof(float) * 4);
++      ++got;
++    }
++    interp.SetExportSink(nullptr);
++    return got;
++  };
++
++  if (sinfo.state == TileShaderInfo::kPending) {
++    if (vgt_draw_initiator.num_indices < 5) {
++      ++s_port_tb_fb_shader;
++      return false;
++    }
++    float sp[5][3], sq[5][4];
++    if (eval_shader_samples(sp, sq, 5) < 5) {
++      ++s_port_tb_fb_shader;
++      return false;
++    }
++    // Collect candidate 4-constant blocks from float_bitmap.
++    const auto& crm = vs->constant_register_map();
++    auto bit_set = [&](uint32_t c) {
++      return c < 256 && ((crm.float_bitmap[c >> 6] >> (c & 63)) & 1ull) != 0;
++    };
++    uint16_t cands[64];
++    int ncands = 0;
++    for (uint32_t c = 0; c <= 252 && ncands < 64; ++c) {
++      if (bit_set(c) && bit_set(c + 1) && bit_set(c + 2) && bit_set(c + 3)) {
++        cands[ncands++] = uint16_t(c);
++      }
++    }
++    bool matched = false;
++    // Try 1-matrix WVP first.
++    for (int i = 0; i < ncands && !matched; ++i) {
++      for (int rm = 0; rm < 2 && !matched; ++rm) {
++        TileMat4 m;
++        TileMat4Load(regs, sq_vs_const.base, sq_vs_const.size, cands[i], rm != 0, m);
++        if (TileMat4MatchSamples(m, sp, sq, 5)) {
++          sinfo.is_two_matrix = false;
++          sinfo.mat1_base = cands[i];
++          sinfo.mat1_row_major = (rm != 0);
++          matched = true;
++        }
++      }
++    }
++    // Try 2-matrix (M2 * M1, e.g. ViewProj * World).
++    for (int i = 0; i < ncands && !matched; ++i) {
++      for (int j = 0; j < ncands && !matched; ++j) {
++        if (i == j) continue;
++        for (int r1 = 0; r1 < 2 && !matched; ++r1) {
++          TileMat4 m1;
++          TileMat4Load(regs, sq_vs_const.base, sq_vs_const.size, cands[i], r1 != 0, m1);
++          for (int r2 = 0; r2 < 2 && !matched; ++r2) {
++            TileMat4 m2;
++            TileMat4Load(regs, sq_vs_const.base, sq_vs_const.size, cands[j], r2 != 0, m2);
++            TileMat4 prod = TileMat4Mul(m2, m1);
++            if (TileMat4MatchSamples(prod, sp, sq, 5)) {
++              sinfo.is_two_matrix = true;
++              sinfo.mat1_base = cands[i];
++              sinfo.mat2_base = cands[j];
++              sinfo.mat1_row_major = (r1 != 0);
++              sinfo.mat2_row_major = (r2 != 0);
++              matched = true;
++            }
++          }
++        }
++      }
++    }
++    if (matched) {
++      sinfo.state = TileShaderInfo::kCandidate;
++      sinfo.verify_count = 0;
++    } else {
++      sinfo.state = TileShaderInfo::kFallback;
++      REXGPU_INFO("[port-tile-bounds-vs] hash={:016X} status=fallback(no_mat ncands={})",
++                  vs->ucode_data_hash(), ncands);
++    }
++    ++s_port_tb_fb_shader;
++    return false;
++  }
++
++  // Load current draw's 4x4 matrix.
++  TileMat4 m;
++  if (!sinfo.is_two_matrix) {
++    TileMat4Load(regs, sq_vs_const.base, sq_vs_const.size, sinfo.mat1_base, sinfo.mat1_row_major,
++                 m);
++  } else {
++    TileMat4 m1, m2;
++    TileMat4Load(regs, sq_vs_const.base, sq_vs_const.size, sinfo.mat1_base, sinfo.mat1_row_major,
++                 m1);
++    TileMat4Load(regs, sq_vs_const.base, sq_vs_const.size, sinfo.mat2_base, sinfo.mat2_row_major,
++                 m2);
++    m = TileMat4Mul(m2, m1);
++  }
++
++  // Cross-verify candidate shader on 2 subsequent draws before trusting it.
++  if (sinfo.state == TileShaderInfo::kCandidate) {
++    float sp[2][3], sq[2][4];
++    int got = eval_shader_samples(sp, sq, 2);
++    if (got >= 1) {
++      if (TileMat4MatchSamples(m, sp, sq, got)) {
++        if (++sinfo.verify_count >= 2) {
++          sinfo.state = TileShaderInfo::kVerified;
++          REXGPU_INFO(
++              "[port-tile-bounds-vs] hash={:016X} status=VERIFIED 2mat={} c1={}({}) c2={}({}) "
++              "fmt={} stride={} off={}",
++              vs->ucode_data_hash(), int(sinfo.is_two_matrix), sinfo.mat1_base,
++              sinfo.mat1_row_major ? "R" : "C", sinfo.mat2_base, sinfo.mat2_row_major ? "R" : "C",
++              uint32_t(sinfo.pos_format), sinfo.stride_words, sinfo.pos_offset_words);
++        }
++      } else {
++        sinfo.state = TileShaderInfo::kFallback;
++        REXGPU_INFO("[port-tile-bounds-vs] hash={:016X} status=fallback(verify_mismatch)",
++                    vs->ucode_data_hash());
++        ++s_port_tb_fb_shader;
++        return false;
++      }
++    }
++    if (sinfo.state != TileShaderInfo::kVerified) {
++      ++s_port_tb_fb_shader;
++      return false;
++    }
++  }
++
++  // 2. Lookup or compute coherent object-space AABB.
++  TileAabbKey key{vf.address, vf.size,     sinfo.stride_words, sinfo.pos_offset_words,
++                  uint32_t(sinfo.pos_format),
++                  ib_base,    vgt_draw_initiator.num_indices,
++                  index_offset, min_idx,   max_idx};
++  if (s_tile_aabbs.size() > 8192) {
++    s_tile_aabbs.clear();
++  }
++  TileAabbEntry& entry = s_tile_aabbs[key];
++  const uint32_t cur_gen = PortShmPageInvalGenRange(vf.address << 2, vf.size << 2);
++  if (entry.dynamic) {
++    ++s_port_tb_fb_dyn;
++    return false;
++  }
++  if (entry.valid && entry.page_gen == cur_gen) {
++    ++s_port_tb_aabb_hit;
++  } else {
++    if (entry.valid) {
++      if (++entry.invalidations >= 2) {
++        entry.dynamic = true;
++        ++s_port_tb_fb_dyn;
++        return false;
++      }
++    }
++    ++s_port_tb_aabb_miss;
++    float lo[3] = {FLT_MAX, FLT_MAX, FLT_MAX};
++    float hi[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
++    bool any = false;
++    const uint32_t n = vgt_draw_initiator.num_indices;
++    if (is_dma) {
++      // Scan indices (exact set of vertices referenced by this draw).
++      for (uint32_t i = 0; i < n; ++i) {
++        uint32_t v = TileReadIndex(ib_ptr, is_16, ib_endian, i, vgt_dma_size.num_words);
++        if (pa_su_sc_mode_cntl.multi_prim_ib_ena && v == reset_idx) continue;
++        v = std::min(max_idx, std::max(min_idx, (v + index_offset) & 0xFFFFFFu));
++        float p[3];
++        if (!TileBoundsUnpackPos(phys_dwords, vf.address, vf.size, v, sinfo.stride_words,
++                                 sinfo.pos_offset_words, sinfo.pos_format, vf.endian, p)) {
++          entry.valid = false;
++          ++s_port_tb_fb_state;
++          return false;
++        }
++        for (int c = 0; c < 3; ++c) {
++          if (p[c] < lo[c]) lo[c] = p[c];
++          if (p[c] > hi[c]) hi[c] = p[c];
++        }
++        any = true;
++      }
++    } else {
++      for (uint32_t i = 0; i < n; ++i) {
++        uint32_t v = std::min(max_idx, std::max(min_idx, (i + index_offset) & 0xFFFFFFu));
++        float p[3];
++        if (!TileBoundsUnpackPos(phys_dwords, vf.address, vf.size, v, sinfo.stride_words,
++                                 sinfo.pos_offset_words, sinfo.pos_format, vf.endian, p)) {
++          entry.valid = false;
++          ++s_port_tb_fb_state;
++          return false;
++        }
++        for (int c = 0; c < 3; ++c) {
++          if (p[c] < lo[c]) lo[c] = p[c];
++          if (p[c] > hi[c]) hi[c] = p[c];
++        }
++        any = true;
++      }
++    }
++    if (!any) {
++      ++s_port_tb_fb_state;
++      return false;
++    }
++    std::memcpy(entry.min_xyz, lo, sizeof(lo));
++    std::memcpy(entry.max_xyz, hi, sizeof(hi));
++    entry.page_gen = cur_gen;
++    entry.valid = true;
++  }
++
++  // 3. Project the 8 AABB corners conservatively into screen space.
++  const float vx_scale = regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_XSCALE);
++  const float vx_off =
++      pa_cl_vte_cntl.vport_x_offset_ena ? regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_XOFFSET) : 0.0f;
++  const float vy_scale = regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_YSCALE);
++  const float vy_off =
++      pa_cl_vte_cntl.vport_y_offset_ena ? regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_YOFFSET) : 0.0f;
++  float pix_off =
++      (regs.Get<reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero) ? 0.5f : 0.0f;
++  float win_x = 0.0f, win_y = 0.0f;
++  if (pa_su_sc_mode_cntl.vtx_window_offset_enable) {
++    auto wo = regs.Get<reg::PA_SC_WINDOW_OFFSET>();
++    win_x = float(wo.window_x_offset);
++    win_y = float(wo.window_y_offset);
++  }
++
++  float min_sx = FLT_MAX, max_sx = -FLT_MAX;
++  float min_sy = FLT_MAX, max_sy = -FLT_MAX;
++  for (int mask = 0; mask < 8; ++mask) {
++    float cx = (mask & 1) ? entry.max_xyz[0] : entry.min_xyz[0];
++    float cy = (mask & 2) ? entry.max_xyz[1] : entry.min_xyz[1];
++    float cz = (mask & 4) ? entry.max_xyz[2] : entry.min_xyz[2];
++    float clip[4];
++    TileMat4Transform(m, cx, cy, cz, clip);
++    if (!std::isfinite(clip[3]) || clip[3] <= 1e-3f) {
++      ++s_port_tb_fb_near;
++      return false;
++    }
++    float inv_w = 1.0f / clip[3];
++    float sx = clip[0] * inv_w * vx_scale + vx_off + pix_off + win_x;
++    float sy = clip[1] * inv_w * vy_scale + vy_off + pix_off + win_y;
++    if (!std::isfinite(sx) || !std::isfinite(sy)) {
++      ++s_port_tb_fb_near;
++      return false;
++    }
++    if (sx < min_sx) min_sx = sx;
++    if (sx > max_sx) max_sx = sx;
++    if (sy < min_sy) min_sy = sy;
++    if (sy > max_sy) max_sy = sy;
++  }
++
++  // Conservative ±32 px guard margin.
++  constexpr float kMarginPx = 32.0f;
++  int32_t ix0 = std::clamp(int32_t(std::floor(min_sx - kMarginPx)), 0, 8192);
++  int32_t ix1 = std::clamp(int32_t(std::ceil(max_sx + kMarginPx)), 0, 8192);
++  int32_t iy0 = std::clamp(int32_t(std::floor(min_sy - kMarginPx)), 0, 8192);
++  int32_t iy1 = std::clamp(int32_t(std::ceil(max_sy + kMarginPx)), 0, 8192);
++  if (ix1 < ix0) ix1 = ix0;
++  if (iy1 < iy0) iy1 = iy0;
++
++  out_extents[0] = uint16_t(ix0 >> 3);
++  out_extents[1] = uint16_t((ix1 + 7) >> 3);
++  out_extents[2] = uint16_t(iy0 >> 3);
++  out_extents[3] = uint16_t((iy1 + 7) >> 3);
++  out_extents[4] = 0;
++  out_extents[5] = 1;
++  ++s_port_tb_ok;
++  if (out_extents[1] < (640 >> 3)) {
++    ++s_port_tb_left;
++  }
++  return true;
++}
++
++}  // namespace
++
  bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* reader,
                                                            uint32_t packet, uint32_t count) {
 +  ++s_port_tile_ext;
    // generate a screen extent event
    uint32_t initiator = reader->ReadAndSwap<uint32_t>();
    uint32_t address = reader->ReadAndSwap<uint32_t>();
-@@ -1291,82 +2526,86 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
+@@ -1228,10 +3112,6 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* re
+   auto endianness = static_cast<xenos::Endian>(address & 0x3);
+   address &= ~0x3;
+ 
+-  // Let us hope we can fake this.
+-  // This callback tells the driver the xy coordinates affected by a previous
+-  // drawcall.
+-  // https://www.google.com/patents/US20060055701
+   uint16_t extents[] = {
+       0 >> 3,                                    // min x
+       xenos::kTexture2DCubeMaxWidthHeight >> 3,  // max x
+@@ -1240,6 +3120,9 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* re
+       0,                                         // min z
+       1,                                         // max z
+   };
++  if (REXCVAR_GET(vulkan_tile_bounds_mode) > 0 && register_file_ && memory_) {
++    TryComputeTileScreenBounds(*register_file_, *memory_, active_vertex_shader(), extents);
++  }
+   assert_true(endianness == xenos::Endian::k8in16);
+   memory::copy_and_swap_16_unaligned(memory_->TranslatePhysical(address), extents,
+                                      rex::countof(extents));
+@@ -1291,82 +3174,86 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
    // when true, render conditionally based on query result
    // uint32_t viz_use = viz_query_condition & 0x100;
  
@@ -4339,7 +5014,7 @@ index d49e9c3..25e37ab 100644
            "PrimitiveProcessor: Failed to request index buffer 0x{:08X}, 0x{:X} "
            "bytes needed, in the shared memory",
 diff --git a/src/graphics/shared_memory.cpp b/src/graphics/shared_memory.cpp
-index ec0df7c..e67e5dd 100644
+index ec0df7c..e646515 100644
 --- a/src/graphics/shared_memory.cpp
 +++ b/src/graphics/shared_memory.cpp
 @@ -10,7 +10,10 @@
@@ -4353,7 +5028,7 @@ index ec0df7c..e67e5dd 100644
  #include <utility>
  
  #include <rex/assert.h>
-@@ -19,9 +22,354 @@
+@@ -19,9 +22,368 @@
  #include <rex/graphics/shared_memory.h>
  #include <rex/math.h>
  #include <rex/memory.h>
@@ -4414,6 +5089,20 @@ index ec0df7c..e67e5dd 100644
 +  const uint32_t u1 = std::min<uint32_t>(uint32_t((uint64_t(byte_start) + byte_len - 1) >> 12) + 1,
 +                                         SharedMemory::kBufferSize >> 12);
 +  std::fill(s_page_use_seq + u0, s_page_use_seq + u1, seq);
++}
++// T-064: per-4KB-page invalidation generation for coherent CPU AABB caching.
++static std::atomic<uint32_t> s_shm_page_inval_gen[SharedMemory::kBufferSize >> 12];
++uint32_t PortShmPageInvalGenRange(uint32_t phys_start, uint32_t byte_len) {
++  if (!byte_len || phys_start >= SharedMemory::kBufferSize) return 0;
++  const uint32_t p0 = phys_start >> 12;
++  const uint32_t p1 = std::min<uint32_t>(
++      uint32_t((uint64_t(phys_start) + byte_len - 1) >> 12) + 1,
++      SharedMemory::kBufferSize >> 12);
++  uint32_t acc = 0;
++  for (uint32_t p = p0; p < p1; ++p) {
++    acc = (acc * 16777619u) ^ s_shm_page_inval_gen[p].load(std::memory_order_relaxed);
++  }
++  return acc;
 +}
 +// T-031: upload-ahead counters (CP thread only).
 +static uint64_t s_ahead_widened = 0, s_ahead_up_pages = 0, s_ahead_req_pages = 0;
@@ -4708,7 +5397,7 @@ index ec0df7c..e67e5dd 100644
  SharedMemory::SharedMemory(memory::Memory& memory) : memory_(memory) {
    page_size_log2_ = rex::log2_ceil(uint32_t(rex::memory::page_size()));
  }
-@@ -291,8 +639,15 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
+@@ -291,8 +653,15 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
    uint32_t valid_block_first = valid_page_first >> 6;
    uint32_t valid_block_last = valid_page_last >> 6;
  
@@ -4725,7 +5414,7 @@ index ec0df7c..e67e5dd 100644
  
      for (uint32_t i = valid_block_first; i <= valid_block_last; ++i) {
        uint64_t valid_bits = UINT64_MAX;
-@@ -302,16 +657,21 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
+@@ -302,16 +671,21 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length, bool written_
        if (i == valid_block_last && (valid_page_last & 63) != 63) {
          valid_bits &= (uint64_t(1) << ((valid_page_last & 63) + 1)) - 1;
        }
@@ -4748,7 +5437,7 @@ index ec0df7c..e67e5dd 100644
    }
  }
  
-@@ -342,6 +702,116 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -342,6 +716,116 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
      return true;
    }
  
@@ -4865,7 +5554,7 @@ index ec0df7c..e67e5dd 100644
    // Some texture or buffer is empty, for example - safe to draw in this case.
    std::vector<std::pair<uint32_t, uint32_t>> merged_ranges;
    merged_ranges.reserve(count);
-@@ -354,6 +824,28 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -354,6 +838,28 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
      if (start > kBufferSize || (kBufferSize - start) < length) {
        return false;
      }
@@ -4894,7 +5583,7 @@ index ec0df7c..e67e5dd 100644
      merged_ranges.emplace_back(start, length);
    }
    if (merged_ranges.empty()) {
-@@ -404,7 +896,13 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -404,7 +910,13 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
      upload_ranges_.emplace_back(page_start, page_count);
    };
    {
@@ -4909,7 +5598,7 @@ index ec0df7c..e67e5dd 100644
      for (const std::pair<uint32_t, uint32_t>& range : merged_ranges) {
        uint32_t page_first = range.first >> page_size_log2_;
        uint32_t page_last = (range.first + range.second - 1) >> page_size_log2_;
-@@ -453,6 +951,19 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -453,6 +965,19 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
          append_upload_range(range_start, page_last + 1 - range_start);
        }
      }
@@ -4929,7 +5618,7 @@ index ec0df7c..e67e5dd 100644
    }
  
    COUNT_profile_set("gpu/shared_memory/request_ranges_count", uint32_t(count));
-@@ -461,11 +972,44 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
+@@ -461,11 +986,44 @@ bool SharedMemory::RequestRanges(const std::pair<uint32_t, uint32_t>* ranges, si
    COUNT_profile_set("gpu/shared_memory/request_ranges_upload_count",
                      uint32_t(upload_ranges_.size()));
  
@@ -4978,7 +5667,7 @@ index ec0df7c..e67e5dd 100644
  }
  
  bool SharedMemory::RequestRange(uint32_t start, uint32_t length) {
-@@ -524,7 +1068,10 @@ std::pair<uint32_t, uint32_t> SharedMemory::MemoryInvalidationCallback(
+@@ -524,10 +1082,21 @@ std::pair<uint32_t, uint32_t> SharedMemory::MemoryInvalidationCallback(
      if (i == block_last && (page_last & 63) != 63) {
        invalidate_bits &= (uint64_t(1) << ((page_last & 63) + 1)) - 1;
      }
@@ -4990,6 +5679,17 @@ index ec0df7c..e67e5dd 100644
      system_page_flags_valid_and_gpu_written_[i] &= ~invalidate_bits;
    }
  
++  {
++    const uint32_t shift = page_size_log2_ >= 12 ? (page_size_log2_ - 12) : 0;
++    const uint32_t u0 = page_first << shift;
++    const uint32_t u1 = std::min<uint32_t>((page_last + 1) << shift, kBufferSize >> 12);
++    for (uint32_t u = u0; u < u1; ++u) {
++      s_shm_page_inval_gen[u].fetch_add(1, std::memory_order_relaxed);
++    }
++  }
+   FireWatches(page_first, page_last, false);
+ 
+   return std::make_pair(page_first << page_size_log2_, (page_last - page_first + 1)
 diff --git a/src/graphics/util/draw.cpp b/src/graphics/util/draw.cpp
 index 305380e..b4d4f5b 100644
 --- a/src/graphics/util/draw.cpp
