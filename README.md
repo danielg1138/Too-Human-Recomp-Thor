@@ -4,18 +4,23 @@
 
 Start here: `memory-bank/activeContext.md` (current state) · rules: `.clinerules/` and `AGENTS.md` · run history: `RUN_LOG.md` · plan: `docs/PLAN_THOR_30FPS_V5.md` · milestone tag: **`m3-thor-30-20fps`** (`R103cn-pace30`)
 
-## Current Status (2026-12-29 — M3 Validated: `m3-thor-30-20fps`)
-Playable natively on **Ayn Thor Max** (Snapdragon 8 Gen 2 / Adreno 740, Android `arm64-v8a`) with **locked 30 FPS outside combat** and a **steady 20 FPS floor in heavy combat and boss arenas**.
+## Current Status (2026-12-29 — Checkpoint `m3-thor-30-20fps`, Audited)
+Playable natively on **Ayn Thor Max** (Snapdragon 8 Gen 2 / Adreno 740, Android `arm64-v8a`). M3 targets are **partly met** (see [docs/AUDIT_2026_12_29.md](docs/AUDIT_2026_12_29.md)): quiet corridors hold 30 FPS with zero 60↔30 judder and thermals stay cool (`< 70 °C` overlay, `680 MHz` GPU, `0 VK_ERROR`), while pooled exploration is 86.5% `<= 34 ms` (bar: ≥ 95%) and active heavy combat in the 10.5K-draw tram room drops below 20 FPS (worst 10 s: `17.5 fps`).
 
-Verified in a **27-minute sustained Smart-fan playtest** (`Run 103co`, `R103cn-pace30`, 41,809 3D frames, `0 VK_ERROR`, GPU locked at `680 MHz`, overlay `< 70 °C`, zero visual faults):
+Measured in a **27-minute sustained Smart-fan playtest** (`Run 103co`, `R103cn-pace30`, 41,809 3D frames, `0 VK_ERROR`, GPU `680 MHz`, warm boot ~16 s):
 
-| Area / Category | Draw Load | GPU Time | Frame Pacing (`p50` / `p90`) | CP `busy` | Result |
+| Area / Category | Draw Load | GPU Time | Pooled Frame Share / Rate | CP `busy` | Notes |
 | :--- | ---: | ---: | :---: | ---: | :--- |
-| **Interior / Exploration** | 3,500–4,400 d/f | 30.2–33.5 ms | **33.3 / 33.4–34.2 ms** | 18.6–22.5 ms | Locked 30 FPS (`0.0% <= 17 ms` judder) |
-| **Cyberspace** | ~1,750 d/f | 25.0 ms | **32.7–33.3 / 33.9 ms** | 12.7 ms | Locked 30 FPS |
-| **Boss Arena** | ~8,100 d/f | 44.9 ms | **49.7 / 50.5 ms** | 28.9–30.9 ms | Steady 20 FPS |
-| **Tram Crossroads** | **10,335 d/f** | **43.7 ms** | **49.5 / 50.4 ms** (`1% low 50.7`) | **31.8 ms** | Locked 20 FPS at 10.3K draws/f |
-| **All 3D Gameplay** | 41,809 frames | — | `69.7% <= 34 ms`, **`97.9% <= 50 ms`** | — | Warm launch ~16 s (`VkPipelineCache`) |
+| **Quiet Corridors** | 3,000–4,000 d/f | 28.0–32.7 ms | **93.2–96.8% `<= 34 ms`** (`29.1–29.4 fps`) | 22.1–23.6 ms | Locked 30 FPS (`0.0% <= 17 ms`) |
+| **Exploration (`<= 5.5K d/f`)** | 25,570 frames | 33.5 ms med | **86.5% `<= 34 ms`** (`28.0 fps`) | 22.7 ms | Includes some ~4.5K bridge combat |
+| **Cyberspace** *(Run 103cl)* | ~1,750 d/f | 25.0 ms | `p50/p90 = 32.7 / 33.9 ms` | 12.7 ms | Measured in `toohuman_172.log` |
+| **Boss Arena** | ~8,100 d/f | 44.9 ms | `p50/p90 = 49.7 / 50.5 ms` | 30.9 ms | Steady 20 FPS |
+| **Active Tram Combat** | 10,335–10,500+ d/f | 43.7–53.5 ms | **81.6% `<= 50 ms`** (`20.1 fps`, worst 10 s `17.5 fps`) | 31.8–37.9 ms | Excludes 77 parked camera windows |
+| **All 3D Gameplay** | 41,809 frames | — | `69.7% <= 34 ms`, `97.9% <= 50 ms` | — | `0.0% <= 17 ms` judder |
+
+### Active Investigation (`docs/AUDIT_2026_12_29.md`)
+- **2-tile duplicated geometry (`T-062` / `T-063`):** The game submits the full scene twice per frame (two 640×720 EDRAM tiles) while `EVENT_WRITE_EXT` stubs full-screen bounds (`0..8192`). Instrumenting predicated-tiling packets next (`H-TILE1`) before probing real bounds.
+- **Next levers:** hazard-free vertex upload hoisting (`T-065`), targeted 4-resolve direct host resolve (`T-066`), then re-validating M3 under pooled/worst-10s criteria.
 
 ### Key Optimizations Shipped (Default On in `R103cn-pace30`)
 - **Present & CPU/VFS (`Run 103`):** persistent swapchain paint pipeline (T-004), dedicated present queue (T-006), VFS missing-file directory cache (T-010), async sys sampler (T-013), persisted `VkPipelineCache` (T-017: 2:48 → 0:16 warm boot), skip eager `.xpso` pre-creation (T-051: ~9 GB `kgsl` RAM saved), upstream `#757` lock-free shared-memory fast path (T-053), upstream `#763` bulk Type-0 register writes (T-054), per-draw timer gating (T-055: −4.8 ms bridge / ~−9 ms boss CP).

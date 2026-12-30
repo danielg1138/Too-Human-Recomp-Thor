@@ -273,6 +273,10 @@ def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, 
         mm = re.search(r"mode\[ui=(\d+) guest=(\d+)", pr)
         temp = re.search(r"temp=([\d.]+)C", w.get("port-perf-sys", ""))
         low = re.search(r"1%_low=[\d.]+fps\(([\d.]+)ms\)", w.get("port-perf-hist", ""))
+        hm = re.search(
+            r"<=17ms=(\d+)\s+<=34ms=(\d+)\s+<=50ms=(\d+)\s+<=67ms=(\d+)\s+<=100ms=(\d+)\s+>100ms=(\d+)",
+            w.get("port-perf-hist", ""))
+        hist_b = [int(x) for x in hm.groups()] if hm else None
         cp7 = None  # T-014: CP swaps on the prime policy, %
         cc = re.search(r"swaps=(\d+) cpu=([\d/]+)", w.get("port-perf-cpcpu", ""))
         if cc and w["prime"] and int(cc.group(1)) > 0:
@@ -293,6 +297,7 @@ def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, 
             "mode": "{}/{}".format(mm.group(1), mm.group(2)) if mm else "-",
             "temp": float(temp.group(1)) if temp else None,
             "low": float(low.group(1)) if low else None,
+            "hist": hist_b,
             "cp7": cp7, "gmhz": float(gm.group(1)) if gm else None,
         })
 
@@ -337,6 +342,49 @@ def cmd_digest(path, min_draws=0, expect_tag=None, show_all=False, t_from=None, 
             print("  {} {} {:>3}  {}".format(s[0]["t"], s[-1]["t"], len(s), row(agg)))
     if by_arm:
         print_by_arm(recs, filt)
+    # Audit 2026-12-29 §7: pooled frame shares, parked-camera detection, worst 10s fps.
+    if len(recs) >= 5 and any(r["hist"] for r in recs):
+        parked = [False] * len(recs)
+        i = 0
+        while i < len(recs):
+            j = i + 1
+            while j < len(recs) and recs[j]["dpf"] == recs[i]["dpf"] and recs[i]["dpf"] >= 500:
+                j += 1
+            if j - i >= 5:  # >= 10s identical draws/f
+                for k in range(i, j):
+                    parked[k] = True
+            i = j
+        def pool(idxs):
+            h = [0] * 6
+            for idx in idxs:
+                if recs[idx]["hist"]:
+                    for b in range(6):
+                        h[b] += recs[idx]["hist"][b]
+            return h
+        expl_i = [k for k, r in enumerate(recs) if 500 <= r["dpf"] <= 5500 and not parked[k]]
+        heav_i = [k for k, r in enumerate(recs) if r["dpf"] > 5500 and not parked[k]]
+        park_i = [k for k, r in enumerate(recs) if parked[k]]
+        print("\n== audit summary (§7: pooled frames, parked >=10s excluded from active)")
+        for lbl, idxs in (("Exploration (<=5.5K)", expl_i), ("Heavy (>5.5K)", heav_i), ("Parked (>=10s const d/f)", park_i)):
+            h = pool(idxs)
+            tot = sum(h)
+            if not tot:
+                continue
+            print("  {:24s} {:>3}w {:>6}f | <=17={:4.1f}% <=34={:5.1f}% <=50={:5.1f}% >50={:4.1f}%".format(
+                lbl, len(idxs), tot, 100*h[0]/tot, 100*(h[0]+h[1])/tot,
+                100*(h[0]+h[1]+h[2])/tot, 100*(h[3]+h[4]+h[5])/tot))
+        # Worst 10s (5 consecutive active 3D windows)
+        worst_fps, worst_t = None, None
+        for k in range(len(recs) - 4):
+            win5 = range(k, k + 5)
+            if all(recs[m]["dpf"] >= 500 and not parked[m] for m in win5):
+                dt = secs(recs[k + 4]["t"]) - secs(recs[k]["t"])
+                if dt > 0:
+                    fps10 = sum(recs[m]["frm"] for m in range(k + 1, k + 5)) / dt
+                    if worst_fps is None or fps10 < worst_fps:
+                        worst_fps, worst_t = fps10, recs[k]["t"]
+        if worst_fps is not None:
+            print("  Worst 10s active 3D: {:.1f} fps at {}".format(worst_fps, worst_t))
     print("\nNext: window LOG HH:MM:SS for full lines of one window; grep LOG TAG --from/--to;"
           " digest --all for every window.")
 
