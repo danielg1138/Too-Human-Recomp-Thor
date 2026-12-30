@@ -11,7 +11,7 @@
 | Plan v5 Phase 2 (Probe 2.2 trivial PS, Counter 2.3 VS tfetch signs, conditional VS `9C5C` spec) | ✅ Done (Runs 103cf–103cg: `vs_tex_draws=0.0/f` closed VS tfetch; Probe 2.2 proved 5.26 ms remaining Main-RT PS shader cost) |
 | Plan v5 Phase 3 (RT copy: non-guest-depth `xfer` skip T-060, Smart-fan playtest) | ✅ Done (`R103cm-xfer2-on`: `vulkan_xfer_skip_cross_aspect=2` default on; T-036 retired `0`; bridge `33.5 ms` / `94.8% <=34ms`, boss `44.9 ms` GPU / `28.9 ms` CP) |
 | Plan v5 Phase 4 (conditional CP) | ⏭️ Skipped (boss CP already `28.9 ms`!) |
-| Plan v5 Phase 5 (30/20 FPS pacing + M3 validation + Audit 12-29) | 🟡 **Current focus** (`H-TILE1` confirmed in Run 103cp; next: **T-063** left-tile probe `H-TILE2`, needs user OK) |
+| Plan v5 Phase 5 (30/20 FPS pacing + M3 validation + Audit 12-29) | 🟡 **Current focus** (`H-TILE1` & `H-TILE2` confirmed! −10.6 ms GPU / −7.9 ms CP Tile-2 ceiling; next: **T-064** real bounds) |
 | Plan v5 Phase 6 (optional polish: `#788`/`#753` hitches, Ch. 2+ thunks) | Optional future work |
 
 ## What works (confirmed)
@@ -109,3 +109,4 @@ Full run table (Runs 001–102) and audits: `RUN_LOG.md`. Older narrative: `DEVL
 | T-061 / Run 103cn | Phase 5.1 phase-locked 30 FPS swap pacer (`gpu_frame_pace_fps = 30` default on in `R103cn-pace30`): attract **99.9% dead-flat 33.3 ms** (`p50/p90/1%_low = 33.3/33.3/33.3 ms`, `<=17 ms` `36.5% → 0.0%`); steady bridge `96.6% <=34 ms`, `p90` `34.0 → 33.5 ms` | `run-103cn` (both repos) |
 | **M3 / Run 103co** | **Phase 5.2 M3 27-min Smart-fan playtest (`toohuman_176.log`, audited `docs/AUDIT_2026_12_29.md`):** partly met (exploration `86.5% <=34ms`, active tram `81.6% <=50ms`, worst 10 s `17.5 fps`; 77/131 tram w parked); rollback tag `m3-thor-30-20fps` kept | `run-103co` / `m3-thor-30-20fps` |
 | T-062 / Run 103cp | Audit 12-29 Step 1 (`R103cp-tilecnt`): **`H-TILE1` confirmed** (`ext=2,045/f`, `draws pred_run=4,167/f` = 96.4% of bridge draws, `pred_skip=8/f`); `#757` fast-path stamp fixed (`hz_sub=2.9–5.3/f`) | `run-103cp` (both repos) |
+| T-063 / Run 103cq | Audit 12-29 Step 2 (**Probe**, reverted; patch archived): **`H-TILE2` confirmed** (`max_x=632` skipped 2,045/f Tile-2 draws: **−10.6 ms GPU @ 680**, **−7.9 ms CP**, `p50/p90 = 33.3/33.3 ms`) | `run-103cq` |
