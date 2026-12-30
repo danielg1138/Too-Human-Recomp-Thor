@@ -1,0 +1,175 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Deep obsidian-steel background -->
+    <radialGradient id="bgGrad" cx="50%" cy="46%" r="58%">
+      <stop offset="0%" stop-color="#1A283A"/>
+      <stop offset="48%" stop-color="#0E1520"/>
+      <stop offset="100%" stop-color="#070A0F"/>
+    </radialGradient>
+
+    <!-- Subtle cyan aura behind emblem -->
+    <radialGradient id="cyanAura" cx="50%" cy="50%" r="42%">
+      <stop offset="0%" stop-color="#22C8FF" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#0E78C8" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Metallic blade gradients (chiseled 3D silver + pale gold) -->
+    <linearGradient id="bladeLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="35%" stop-color="#E8EEF5"/>
+      <stop offset="75%" stop-color="#A8B6C8"/>
+      <stop offset="100%" stop-color="#6B7888"/>
+    </linearGradient>
+
+    <linearGradient id="bladeRight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F5E5B8"/>
+      <stop offset="35%" stop-color="#C8A860"/>
+      <stop offset="78%" stop-color="#766032"/>
+      <stop offset="100%" stop-color="#3B2F18"/>
+    </linearGradient>
+
+    <linearGradient id="wingTop" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFF9E2"/>
+      <stop offset="40%" stop-color="#E2C882"/>
+      <stop offset="75%" stop-color="#9A7E3F"/>
+      <stop offset="100%" stop-color="#4A3C1E"/>
+    </linearGradient>
+
+    <linearGradient id="wingBottom" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#7E6938"/>
+      <stop offset="60%" stop-color="#3B311B"/>
+      <stop offset="100%" stop-color="#1E190E"/>
+    </linearGradient>
+
+    <linearGradient id="hiltMetal" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D8E0EA"/>
+      <stop offset="45%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#C8B074"/>
+      <stop offset="100%" stop-color="#5E4D28"/>
+    </linearGradient>
+
+    <!-- Cyan glow filter for Baldur's face circuit lines -->
+    <filter id="cyanGlowWide" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="14" result="blur1"/>
+      <feMerge>
+        <feMergeNode in="blur1"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <filter id="cyanGlowTight" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="5" result="blur2"/>
+      <feMerge>
+        <feMergeNode in="blur2"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <!-- Drop shadow under metallic emblem -->
+    <filter id="emblemShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.8"/>
+    </filter>
+  </defs>
+
+  <!-- Full-bleed dark background -->
+  <rect width="1024" height="1024" fill="url(#bgGrad)"/>
+  <circle cx="512" cy="500" r="430" fill="url(#cyanAura)"/>
+
+  <!-- Baldur-inspired glowing electric-blue cybernetic face lines framing the emblem -->
+  <!-- Outer wide glow layer -->
+  <g fill="none" stroke="#18A8FF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" opacity="0.65" filter="url(#cyanGlowWide)">
+    <!-- Left circuit frame -->
+    <path d="M 190 190 L 295 365 L 250 455 L 335 585 L 265 735 L 200 840"/>
+    <path d="M 150 380 L 250 455"/>
+    <path d="M 295 365 L 385 335"/>
+    <path d="M 335 585 L 400 565"/>
+    <path d="M 265 735 L 360 760"/>
+
+    <!-- Right circuit frame (slight cybernetic asymmetry like Baldur's brow) -->
+    <path d="M 834 190 L 729 365 L 774 455 L 689 585 L 759 735 L 824 840"/>
+    <path d="M 874 380 L 774 455"/>
+    <path d="M 729 365 L 639 335"/>
+    <path d="M 689 585 L 624 565"/>
+    <path d="M 759 735 L 664 760"/>
+    <!-- Extra cross-cut accent on upper right like Baldur's right brow -->
+    <path d="M 775 265 L 690 320"/>
+    <path d="M 760 225 L 710 355"/>
+  </g>
+
+  <!-- Crisp inner electric-cyan core lines -->
+  <g fill="none" stroke="#9DF6FF" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" filter="url(#cyanGlowTight)">
+    <!-- Left -->
+    <path d="M 190 190 L 295 365 L 250 455 L 335 585 L 265 735 L 200 840"/>
+    <path d="M 150 380 L 250 455"/>
+    <path d="M 295 365 L 385 335"/>
+    <path d="M 335 585 L 400 565"/>
+    <path d="M 265 735 L 360 760"/>
+
+    <!-- Right -->
+    <path d="M 834 190 L 729 365 L 774 455 L 689 585 L 759 735 L 824 840"/>
+    <path d="M 874 380 L 774 455"/>
+    <path d="M 729 365 L 639 335"/>
+    <path d="M 689 585 L 624 565"/>
+    <path d="M 759 735 L 664 760"/>
+    <path d="M 775 265 L 690 320"/>
+    <path d="M 760 225 L 710 355"/>
+  </g>
+
+  <!-- Glowing circuit nodes -->
+  <g fill="#E6FDFF" filter="url(#cyanGlowTight)">
+    <circle cx="295" cy="365" r="7"/>
+    <circle cx="250" cy="455" r="7"/>
+    <circle cx="335" cy="585" r="7"/>
+    <circle cx="265" cy="735" r="7"/>
+    <circle cx="729" cy="365" r="7"/>
+    <circle cx="774" cy="455" r="7"/>
+    <circle cx="689" cy="585" r="7"/>
+    <circle cx="759" cy="735" r="7"/>
+  </g>
+
+  <!-- Central Too Human Winged Sword / Norse Cyber Emblem -->
+  <g filter="url(#emblemShadow)">
+    <!-- Upper split hilt pillars (left & right prongs flanking central slot) -->
+    <!-- Left prong -->
+    <path d="M 476 168 L 494 182 L 494 316 L 468 332 L 468 192 Z" fill="url(#bladeLeft)" stroke="#2A2418" stroke-width="2.5"/>
+    <!-- Right prong -->
+    <path d="M 548 168 L 556 192 L 556 332 L 530 316 L 530 182 Z" fill="url(#bladeRight)" stroke="#2A2418" stroke-width="2.5"/>
+    <!-- Central tiny glowing cyber-gem in the hilt slot -->
+    <polygon points="512,216 521,246 512,276 503,246" fill="#A6F7FF" filter="url(#cyanGlowTight)"/>
+    <polygon points="512,226 517,246 512,266 507,246" fill="#FFFFFF"/>
+
+    <!-- Inner downward-pointing guard fangs (flanking main blade) -->
+    <!-- Left fang -->
+    <path d="M 442 365 L 478 365 L 476 528 L 456 595 L 444 505 Z" fill="url(#bladeLeft)" stroke="#242018" stroke-width="2.5"/>
+    <path d="M 462 365 L 478 365 L 476 528 L 456 595 Z" fill="url(#bladeRight)" opacity="0.65"/>
+    <!-- Right fang -->
+    <path d="M 582 365 L 546 365 L 548 528 L 568 595 L 580 505 Z" fill="url(#bladeRight)" stroke="#242018" stroke-width="2.5"/>
+    <path d="M 562 365 L 546 365 L 548 528 L 568 595 Z" fill="url(#bladeLeft)" opacity="0.4"/>
+
+    <!-- Sweeping curved winged crossbar (horn-arch) -->
+    <!-- Left wing upper bevel -->
+    <path d="M 512 308 C 428 308, 344 342, 266 436 C 344 374, 424 352, 512 350 Z" fill="url(#wingTop)" stroke="#241E12" stroke-width="2.5"/>
+    <!-- Left wing lower dark bevel -->
+    <path d="M 512 350 C 424 352, 344 374, 266 436 C 350 388, 430 370, 512 372 Z" fill="url(#wingBottom)"/>
+
+    <!-- Right wing upper bevel -->
+    <path d="M 512 308 C 596 308, 680 342, 758 436 C 680 374, 600 352, 512 350 Z" fill="url(#wingTop)" stroke="#241E12" stroke-width="2.5"/>
+    <!-- Right wing lower dark bevel -->
+    <path d="M 512 350 C 600 352, 680 374, 758 436 C 674 388, 594 370, 512 372 Z" fill="url(#wingBottom)"/>
+
+    <!-- Central long tapered dagger blade (two-tone chiseled spine) -->
+    <!-- Left half of blade (bright silver) -->
+    <path d="M 480 348 L 512 340 L 512 868 L 486 730 Z" fill="url(#bladeLeft)"/>
+    <!-- Right half of blade (champagne-gold bronze) -->
+    <path d="M 544 348 L 512 340 L 512 868 L 538 730 Z" fill="url(#bladeRight)"/>
+    <!-- Crisp outer blade outline -->
+    <path d="M 480 348 L 512 340 L 544 348 L 538 730 L 512 868 L 486 730 Z" fill="none" stroke="#241E12" stroke-width="2.5"/>
+    <!-- Bright center spine specular highlight -->
+    <line x1="512" y1="344" x2="512" y2="858" stroke="#FFFFFF" stroke-width="2.5" opacity="0.85"/>
+    <!-- Collar keystone at crossbar/blade junction -->
+    <polygon points="512,316 544,344 512,374 480,344" fill="url(#hiltMetal)" stroke="#241E12" stroke-width="2.5"/>
+    <polygon points="512,326 530,344 512,362 494,344" fill="#1C2838"/>
+    <polygon points="512,332 522,344 512,356 502,344" fill="#9DF6FF" filter="url(#cyanGlowTight)"/>
+  </g>
+</svg>
